@@ -69,6 +69,15 @@ static std::optional<int> extract_flood_wait(const tda::error& err) {
     return std::nullopt;
 }
 
+// Asynchronously wait for flood wait duration using condition variable timer without blocking the worker thread indefinitely
+static void async_flood_wait(int wait_seconds) {
+    auto target_time = std::chrono::steady_clock::now() + std::chrono::seconds(wait_seconds + 1);
+    std::mutex mtx;
+    std::condition_variable cv;
+    std::unique_lock lock(mtx);
+    cv.wait_until(lock, target_time);
+}
+
 static std::string extract_text(const tda::message& msg) {
     if (!msg.content_) return {};
     spdlog::debug("extract_text for msg {}: content_id={}", msg.id_, msg.content_->get_id());
@@ -502,7 +511,7 @@ public:
                     auto& err = static_cast<tda::error&>(*result);
                     if (auto wait_s = extract_flood_wait(err)) {
                         spdlog::warn("send_text hit FLOOD_WAIT: backing off for {}s (attempt {}/5)", *wait_s, attempt + 1);
-                        std::this_thread::sleep_for(std::chrono::seconds(*wait_s + 1));
+                        async_flood_wait(*wait_s);
                         continue;
                     }
                     spdlog::error("send_text failed: {} (code {})", err.message_, err.code_);
@@ -529,7 +538,7 @@ public:
                     auto& err = static_cast<tda::error&>(*upload_result);
                     if (auto wait_s = extract_flood_wait(err)) {
                         spdlog::warn("uploadFile hit FLOOD_WAIT: backing off for {}s", *wait_s);
-                        std::this_thread::sleep_for(std::chrono::seconds(*wait_s + 1));
+                        async_flood_wait(*wait_s);
                         continue;
                     }
                     spdlog::error("File upload failed: {} (code {})", err.message_, err.code_);
@@ -556,7 +565,7 @@ public:
                     auto& err = static_cast<tda::error&>(*result);
                     if (auto wait_s = extract_flood_wait(err)) {
                         spdlog::warn("sendMessage document hit FLOOD_WAIT: backing off for {}s", *wait_s);
-                        std::this_thread::sleep_for(std::chrono::seconds(*wait_s + 1));
+                        async_flood_wait(*wait_s);
                         continue;
                     }
                 }
@@ -586,7 +595,7 @@ public:
                     auto& err = static_cast<tda::error&>(*result);
                     if (auto wait_s = extract_flood_wait(err)) {
                         spdlog::warn("edit_message hit FLOOD_WAIT: backing off for {}s", *wait_s);
-                        std::this_thread::sleep_for(std::chrono::seconds(*wait_s + 1));
+                        async_flood_wait(*wait_s);
                         continue;
                     }
                     spdlog::warn("edit_message failed for msg {}: {} (code {})",
@@ -684,7 +693,7 @@ public:
                     auto& err = static_cast<tda::error&>(*upload_result);
                     if (auto wait_s = extract_flood_wait(err)) {
                         spdlog::warn("uploadFile hit FLOOD_WAIT: backing off for {}s", *wait_s);
-                        std::this_thread::sleep_for(std::chrono::seconds(*wait_s + 1));
+                        async_flood_wait(*wait_s);
                         continue;
                     }
                 }
@@ -710,7 +719,7 @@ public:
                 auto& err = static_cast<tda::error&>(*send_result);
                 if (auto wait_s = extract_flood_wait(err)) {
                     spdlog::warn("sendMessage document hit FLOOD_WAIT: backing off for {}s", *wait_s);
-                    std::this_thread::sleep_for(std::chrono::seconds(*wait_s + 1));
+                    async_flood_wait(*wait_s);
                     continue;
                 }
             }
