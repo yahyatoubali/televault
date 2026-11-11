@@ -33,3 +33,8 @@ if(TV_BUILD_TUI)
     add_test(NAME test_tui COMMAND test_tui)
 endif()
 
+add_executable(bench_throughput bench_throughput.cpp)
+target_include_directories(bench_throughput PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(bench_throughput PRIVATE tv_core pthread)
+
+
