@@ -132,14 +132,67 @@ fi
 
 mkdir -p "$INSTALL_DIR" 2>/dev/null || true
 
-# Ensure INSTALL_DIR is in PATH
-case ":${PATH:-}:" in
-    *":$INSTALL_DIR:"*) ;;
-    *)
-        export PATH="$INSTALL_DIR:$PATH"
-        echo "ℹ️  Note: Added $INSTALL_DIR to current PATH"
-        ;;
-esac
+configure_path() {
+    local dir="$1"
+
+    # Ensure INSTALL_DIR is in the current execution PATH
+    case ":${PATH:-}:" in
+        *":$dir:"*) ;;
+        *)
+            export PATH="$dir:$PATH"
+            ;;
+    esac
+
+    # If installing into user directory (~/.local/bin or ~/bin), persist to shell rc files
+    if [ "$dir" = "${HOME}/.local/bin" ] || [ "$dir" = "${HOME}/bin" ]; then
+        local path_entry="export PATH=\"${dir}:\$PATH\""
+        local updated_any=false
+        local target_rcs=()
+
+        if [ -f "$HOME/.bashrc" ]; then
+            target_rcs+=("$HOME/.bashrc")
+        fi
+        if [ -f "$HOME/.zshrc" ]; then
+            target_rcs+=("$HOME/.zshrc")
+        fi
+        if [ -f "$HOME/.profile" ] && [ ${#target_rcs[@]} -eq 0 ]; then
+            target_rcs+=("$HOME/.profile")
+        fi
+
+        # If no rc file exists, default based on SHELL or create .bashrc
+        if [ ${#target_rcs[@]} -eq 0 ]; then
+            if [ -n "${SHELL:-}" ] && [[ "$SHELL" == *"zsh"* ]]; then
+                target_rcs+=("$HOME/.zshrc")
+            else
+                target_rcs+=("$HOME/.bashrc")
+            fi
+        fi
+
+        for rc in "${target_rcs[@]}"; do
+            if [ -f "$rc" ] && grep -qsE "(\.local/bin|${dir})" "$rc"; then
+                updated_any=true
+            else
+                if ( [ -w "$rc" ] || [ ! -e "$rc" -a -w "$(dirname "$rc")" ] ) 2>/dev/null; then
+                    {
+                        echo ""
+                        echo "# Added by TeleVault installer"
+                        echo "$path_entry"
+                    } >> "$rc" 2>/dev/null && updated_any=true && echo "ℹ️  Added $dir to PATH in $(basename "$rc")"
+                fi
+            fi
+        done
+
+        if [ "$updated_any" = "false" ]; then
+            echo ""
+            echo "⚠️  Could not automatically update shell configuration ($HOME/.bashrc / $HOME/.zshrc)."
+            echo "   Please add $dir to your PATH in your shell configuration:"
+            echo "     $path_entry"
+            echo ""
+        fi
+    fi
+}
+
+configure_path "$INSTALL_DIR"
 
 install_file() {
     local src="$1"
