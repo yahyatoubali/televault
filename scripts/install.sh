@@ -7,7 +7,7 @@ set -euo pipefail
 # SHA256 cryptographic integrity, and installs the 'televault' & 'tvt' binaries.
 # ─────────────────────────────────────────────────────────────────────────────
 
-REPO="yahyatoubali/televault"
+REPO="${TELEVAULT_REPO:-yahyatoubali/televault}"
 
 # 0. Check Essential Prerequisites
 if ! command -v curl >/dev/null 2>&1; then
