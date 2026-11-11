@@ -46,10 +46,12 @@ IS_MUSL=false
 
 if [ "$OS" = "linux" ]; then
     if [ -f /etc/os-release ]; then
-        DISTRO_ID="$(sed -n 's/^ID=\(["'\''\']*\)\([^"'\''\n]*\).*/\2/p' /etc/os-release | tr '[:upper:]' '[:lower:]')"
-        DISTRO_NAME="$(sed -n 's/^PRETTY_NAME=\(["'\''\']*\)\([^"'\''\n]*\).*/\2/p' /etc/os-release)"
+        DISTRO_ID="$(grep -E '^ID=' /etc/os-release | head -n1 | cut -d= -f2 | tr -d '"'"'" | tr '[:upper:]' '[:lower:]')"
+        DISTRO_NAME="$(grep -E '^PRETTY_NAME=' /etc/os-release | head -n1 | cut -d= -f2 | tr -d '"'"'")"
     fi
-    if [ "$DISTRO_ID" = "alpine" ] || [ -f /etc/alpine-release ] || (command -v ldd >/dev/null 2>&1 && ldd --version 2>&1 | grep -iq musl); then
+    if [ "$DISTRO_ID" = "alpine" ] || [ -f /etc/alpine-release ]; then
+        IS_MUSL=true
+    elif command -v ldd >/dev/null 2>&1 && ldd --version 2>&1 | grep -iq musl; then
         IS_MUSL=true
     fi
 fi
