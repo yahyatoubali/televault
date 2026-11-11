@@ -9,6 +9,25 @@ set -euo pipefail
 
 REPO="yahyatoubali/televault"
 
+# 0. Check Essential Prerequisites
+if ! command -v curl >/dev/null 2>&1; then
+    echo "❌ Error: 'curl' is required to run the TeleVault installer." >&2
+    echo "   Please install 'curl' using your package manager and re-run." >&2
+    exit 1
+fi
+
+if ! command -v tar >/dev/null 2>&1; then
+    echo "❌ Error: 'tar' is required to extract TeleVault archive releases." >&2
+    echo "   Please install 'tar' using your package manager and re-run." >&2
+    exit 1
+fi
+
+if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1 && ! command -v openssl >/dev/null 2>&1; then
+    echo "❌ Error: A SHA256 verification utility ('sha256sum', 'shasum', or 'openssl') is required." >&2
+    echo "   Please install coreutils, perl-digest-sha, or openssl and re-run." >&2
+    exit 1
+fi
+
 # 1. Detect OS
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 case "$OS" in
