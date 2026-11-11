@@ -30,6 +30,7 @@ The C++ codebase is organized into a modular static library (`tv_core`) and the 
 | `tv::Chunker` (`chunker/chunker.hpp`) | `src/chunker/chunker.cpp` | Multi-threaded file chunking, byte-offset tracking, and Blake3 integrity hashing |
 | `tv::ConfigManager` (`util/config.hpp`) | `src/util/config.cpp` | Thread-safe XDG config persistence (`~/.config/televault/config.json`) |
 | `tv::RetryPolicy` (`util/retry.hpp`) | `src/util/retry.cpp` | Exponential backoff with full jitter for Telegram network operations |
+| TeleVault GUI (`gui/cli_bridge.hpp`) | `src/gui/` | Standalone C++23 & Qt6/QML desktop GUI application (`televault-gui` / `tvt gui`) |
 
 ---
 
