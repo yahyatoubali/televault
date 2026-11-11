@@ -151,22 +151,18 @@ configure_path() {
         local updated_any=false
         local target_rcs=()
 
-        if [ -f "$HOME/.bashrc" ]; then
-            target_rcs+=("$HOME/.bashrc")
-        fi
-        if [ -f "$HOME/.zshrc" ]; then
-            target_rcs+=("$HOME/.zshrc")
-        fi
-        if [ -f "$HOME/.profile" ] && [ ${#target_rcs[@]} -eq 0 ]; then
-            target_rcs+=("$HOME/.profile")
-        fi
+        for rc_candidate in "$HOME/.bash_profile" "$HOME/.bashrc" "$HOME/.profile" "$HOME/.zprofile" "$HOME/.zshrc"; do
+            if [ -f "$rc_candidate" ]; then
+                target_rcs+=("$rc_candidate")
+            fi
+        done
 
-        # If no rc file exists, default based on SHELL or create .bashrc
+        # If no rc file exists, default based on SHELL or create standard files
         if [ ${#target_rcs[@]} -eq 0 ]; then
             if [ -n "${SHELL:-}" ] && [[ "$SHELL" == *"zsh"* ]]; then
-                target_rcs+=("$HOME/.zshrc")
+                target_rcs+=("$HOME/.zshrc" "$HOME/.zprofile")
             else
-                target_rcs+=("$HOME/.bashrc")
+                target_rcs+=("$HOME/.bashrc" "$HOME/.bash_profile")
             fi
         fi
 
