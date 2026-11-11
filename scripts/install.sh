@@ -40,6 +40,20 @@ case "$OS" in
         ;;
 esac
 
+DISTRO_ID=""
+DISTRO_NAME=""
+IS_MUSL=false
+
+if [ "$OS" = "linux" ]; then
+    if [ -f /etc/os-release ]; then
+        DISTRO_ID="$(sed -n 's/^ID=\(["'\''\']*\)\([^"'\''\n]*\).*/\2/p' /etc/os-release | tr '[:upper:]' '[:lower:]')"
+        DISTRO_NAME="$(sed -n 's/^PRETTY_NAME=\(["'\''\']*\)\([^"'\''\n]*\).*/\2/p' /etc/os-release)"
+    fi
+    if [ "$DISTRO_ID" = "alpine" ] || [ -f /etc/alpine-release ] || (command -v ldd >/dev/null 2>&1 && ldd --version 2>&1 | grep -iq musl); then
+        IS_MUSL=true
+    fi
+fi
+
 # 2. Detect CPU Architecture
 RAW_ARCH="$(uname -m)"
 case "$RAW_ARCH" in
@@ -177,23 +191,39 @@ install_linux_build_deps() {
 }
 
 check_runtime_deps() {
-    # Warn early if the pre-built glibc binary cannot run here
+    # Check if the pre-built glibc binary cannot run here
     # (e.g. Alpine/musl, old glibc, or missing libblake3/libfuse3).
     local bin="$1"
-    if command -v ldd >/dev/null 2>&1; then
-        if ldd "$bin" 2>&1 | grep -q "not found"; then
-            echo "⚠️  Missing runtime libraries for pre-built binary:" >&2
-            ldd "$bin" 2>&1 | grep "not found" >&2 || true
-            echo "   Install them for your distro, e.g.:" >&2
-            echo "     Ubuntu/Debian: sudo apt install -y libssl3 libzstd1 libblake3-dev libfuse3-3" >&2
-            echo "     Fedora:        sudo dnf install -y openssl-libs libzstd fuse3-libs  (+ build blake3 from source)" >&2
-            echo "     Arch:          sudo pacman -S --needed libblake3 onetbb fuse3 openssl zstd" >&2
-            echo "     Alpine (musl): pre-built glibc binary is NOT supported — use source fallback below." >&2
-        fi
-    fi
-    if [ "$OS" = "linux" ] && [ -f /etc/alpine-release ]; then
-        echo "⚠️  Alpine/musl detected: glibc pre-built binary cannot run. Falling back to source build." >&2
+    if [ "$IS_MUSL" = "true" ]; then
+        echo "⚠️  Alpine/musl detected: pre-built glibc binary is not compatible." >&2
         return 1
+    fi
+    if command -v ldd >/dev/null 2>&1; then
+        local ldd_output
+        ldd_output="$(ldd "$bin" 2>&1 || true)"
+        if echo "$ldd_output" | grep -qE "not found|version \`GLIBC_"; then
+            echo "⚠️  Missing runtime libraries or incompatible libc for pre-built binary:" >&2
+            echo "$ldd_output" | grep -E "not found|version \`GLIBC_" >&2 || true
+            echo "   Install runtime dependencies for your distribution, e.g.:" >&2
+            case "$DISTRO_ID" in
+                ubuntu|debian)
+                    echo "     sudo apt update && sudo apt install -y libssl3 libzstd1 libblake3-dev libfuse3-3" >&2
+                    ;;
+                fedora|rhel|centos)
+                    echo "     sudo dnf install -y openssl-libs libzstd fuse3-libs" >&2
+                    ;;
+                arch|manjaro|endeavouros)
+                    echo "     sudo pacman -S --needed openssl zstd libblake3 fuse3" >&2
+                    ;;
+                alpine)
+                    echo "     Pre-built glibc binary is not supported on Alpine (musl)." >&2
+                    ;;
+                *)
+                    echo "     OpenSSL 3, zstd, libblake3, and fuse3" >&2
+                    ;;
+            esac
+            return 1
+        fi
     fi
     return 0
 }
@@ -232,19 +262,24 @@ CHECKSUM_URL="${DOWNLOAD_URL}.sha256"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-echo "==> Checking for pre-built release: ${TARBALL}..."
 DOWNLOAD_SUCCESS=false
 
-if curl -sSL -f "$DOWNLOAD_URL" -o "$TMP_DIR/$TARBALL" 2>/dev/null; then
-    DOWNLOAD_SUCCESS=true
-elif [ "$OS" = "darwin" ]; then
-    # Fallback to universal binary on macOS
-    TARBALL="televault-v${VERSION}-darwin-universal.tar.gz"
-    DOWNLOAD_URL="https://github.com/${REPO}/releases/download/v${VERSION}/${TARBALL}"
-    CHECKSUM_URL="${DOWNLOAD_URL}.sha256"
-    echo "==> Checking for macOS Universal release: ${TARBALL}..."
+if [ "$IS_MUSL" = "true" ]; then
+    echo "⚠️  Alpine Linux / musl libc detected: official pre-built binaries require glibc." >&2
+    echo "   TeleVault must be compiled from source on musl distributions." >&2
+else
+    echo "==> Checking for pre-built release: ${TARBALL}..."
     if curl -sSL -f "$DOWNLOAD_URL" -o "$TMP_DIR/$TARBALL" 2>/dev/null; then
         DOWNLOAD_SUCCESS=true
+    elif [ "$OS" = "darwin" ]; then
+        # Fallback to universal binary on macOS
+        TARBALL="televault-v${VERSION}-darwin-universal.tar.gz"
+        DOWNLOAD_URL="https://github.com/${REPO}/releases/download/v${VERSION}/${TARBALL}"
+        CHECKSUM_URL="${DOWNLOAD_URL}.sha256"
+        echo "==> Checking for macOS Universal release: ${TARBALL}..."
+        if curl -sSL -f "$DOWNLOAD_URL" -o "$TMP_DIR/$TARBALL" 2>/dev/null; then
+            DOWNLOAD_SUCCESS=true
+        fi
     fi
 fi
 
@@ -276,36 +311,30 @@ if [ "$DOWNLOAD_SUCCESS" = "true" ]; then
     if [ ! -f "$EXTRACTED_DIR/televault" ]; then
         echo "❌ Extracted archive is missing 'televault' binary ($EXTRACTED_DIR)." >&2
         echo "   Falling back to source build..." >&2
+    elif ! check_runtime_deps "$EXTRACTED_DIR/televault" || ! "$EXTRACTED_DIR/televault" --version >/dev/null 2>&1; then
+        echo "⚠️  Pre-built binary cannot execute on this system. Falling back to source build..." >&2
     else
-        # Warn about missing shared libs / musl before installing
-        check_runtime_deps "$EXTRACTED_DIR/televault" || true
-
         install_file "$EXTRACTED_DIR/televault" "$INSTALL_DIR/televault"
         install_symlink "$INSTALL_DIR/televault" "$INSTALL_DIR/tvt"
 
-    echo ""
-    echo "🎉 TeleVault v${VERSION} installed successfully!"
-    echo "   Binary:  ${INSTALL_DIR}/televault"
-    echo "   Symlink: ${INSTALL_DIR}/tvt"
-    echo ""
-    if command -v tvt >/dev/null 2>&1; then
-        tvt --version || true
-    else
-        "$INSTALL_DIR/tvt" --version || true
-    fi
-    if ! "$INSTALL_DIR/tvt" --version >/dev/null 2>&1; then
-        echo "" >&2
-        echo "⚠️  Installed binary failed to run. Likely missing runtime libs or glibc too old." >&2
-        echo "   Try: sudo apt install -y libssl3 libzstd1 libfuse3-3  (+ libblake3)" >&2
-    fi
-    echo ""
-    echo "Quick Start:"
-    echo "  1) tvt login      # Authenticate Telegram session"
-    echo "  2) tvt setup      # Connect storage channel"
-    echo "  3) tvt tui        # Launch GUI-grade Terminal UI"
-    echo "  4) tvt push <f>   # Upload & encrypt file"
-    echo "  5) tvt ls         # List vault contents"
-    exit 0
+        echo ""
+        echo "🎉 TeleVault v${VERSION} installed successfully!"
+        echo "   Binary:  ${INSTALL_DIR}/televault"
+        echo "   Symlink: ${INSTALL_DIR}/tvt"
+        echo ""
+        if command -v tvt >/dev/null 2>&1; then
+            tvt --version || true
+        else
+            "$INSTALL_DIR/tvt" --version || true
+        fi
+        echo ""
+        echo "Quick Start:"
+        echo "  1) tvt login      # Authenticate Telegram session"
+        echo "  2) tvt setup      # Connect storage channel"
+        echo "  3) tvt tui        # Launch GUI-grade Terminal UI"
+        echo "  4) tvt push <f>   # Upload & encrypt file"
+        echo "  5) tvt ls         # List vault contents"
+        exit 0
     fi
 fi
 
