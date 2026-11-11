@@ -34,7 +34,8 @@ case "$OS" in
     linux)  OS="linux" ;;
     darwin) OS="darwin" ;;
     *)
-        echo "❌ Unsupported operating system: $OS" >&2
+        echo "❌ Error: Unsupported operating system: $OS" >&2
+        echo "   Supported operating systems: Linux, macOS (darwin)" >&2
         exit 1
         ;;
 esac
@@ -53,7 +54,10 @@ case "$RAW_ARCH" in
         fi
         ;;
     *)
-        ARCH="$RAW_ARCH"
+        echo "❌ Error: Unsupported CPU architecture '$RAW_ARCH'." >&2
+        echo "   Official pre-built binaries are supported for: x86_64, aarch64 (arm64)." >&2
+        echo "   To build TeleVault from source on '$RAW_ARCH', see: https://github.com/${REPO}#building-from-source" >&2
+        exit 1
         ;;
 esac
 
