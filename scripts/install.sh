@@ -223,8 +223,8 @@ verify_sha256() {
             return 1
         fi
     else
-        echo "⚠️  sha256sum/shasum/openssl not found, skipping checksum verification"
-        return 0
+        echo "❌ Error: No SHA256 checksum utility found ('sha256sum', 'shasum', or 'openssl')." >&2
+        return 1
     fi
 }
 
@@ -253,18 +253,20 @@ fi
 
 if [ "$DOWNLOAD_SUCCESS" = "true" ]; then
     echo "==> Verifying SHA256 checksum..."
-    if curl -sSL -f "$CHECKSUM_URL" -o "$TMP_DIR/${TARBALL}.sha256" 2>/dev/null; then
-        cd "$TMP_DIR"
-        if verify_sha256 "${TARBALL}.sha256"; then
-            echo "✓ SHA256 checksum verified successfully."
-        else
-            echo "❌ Checksum verification failed! File may have been corrupted." >&2
-            exit 1
-        fi
-        cd - >/dev/null
-    else
-        echo "ℹ️  No remote checksum file found, proceeding with extraction..."
+    if ! curl -sSL -f "$CHECKSUM_URL" -o "$TMP_DIR/${TARBALL}.sha256"; then
+        echo "❌ Error: Remote checksum file not found at ${CHECKSUM_URL}." >&2
+        echo "   Refusing to install unverified binary release." >&2
+        exit 1
     fi
+
+    cd "$TMP_DIR"
+    if verify_sha256 "${TARBALL}.sha256"; then
+        echo "✓ SHA256 checksum verified successfully."
+    else
+        echo "❌ Error: Checksum verification failed! File may have been corrupted or tampered with." >&2
+        exit 1
+    fi
+    cd - >/dev/null
 
     echo "==> Installing binaries to ${INSTALL_DIR}..."
     tar -xzf "$TMP_DIR/$TARBALL" -C "$TMP_DIR"
