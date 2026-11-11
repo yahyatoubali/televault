@@ -221,25 +221,35 @@ install_linux_build_deps() {
     # Best-effort per-distro dependency install for source fallback.
     # Runtime libs needed by pre-built binaries: openssl, zstd, blake3, fuse3.
     # Build-time: cmake, g++-14/clang, ssl/zstd/blake3/boost/fuse dev packages.
+    local SUDO_CMD=""
+    if [ "$(id -u)" -ne 0 ]; then
+        if command -v sudo >/dev/null 2>&1; then
+            SUDO_CMD="sudo"
+        else
+            echo "❌ Error: Root or sudo access is required to install build dependencies automatically." >&2
+            return 1
+        fi
+    fi
+
     if command -v apt-get >/dev/null 2>&1; then
         echo "==> Installing build dependencies via apt..."
-        sudo apt-get update -qq || apt-get update -qq || true
-        sudo apt-get install -y -qq git cmake g++-14 pkg-config libssl-dev libzstd-dev libblake3-dev libboost-dev libfuse3-dev 2>/dev/null \
-            || sudo apt-get install -y -qq git cmake g++ pkg-config libssl-dev libzstd-dev libboost-dev libfuse3-dev || true
+        $SUDO_CMD apt-get update -qq || true
+        $SUDO_CMD apt-get install -y -qq git cmake g++-14 pkg-config libssl-dev libzstd-dev libblake3-dev libboost-dev libfuse3-dev 2>/dev/null \
+            || $SUDO_CMD apt-get install -y -qq git cmake g++ pkg-config libssl-dev libzstd-dev libboost-dev libfuse3-dev || true
     elif command -v dnf >/dev/null 2>&1; then
         echo "==> Installing build dependencies via dnf..."
-        sudo dnf install -y -q git cmake gcc-c++ pkg-config openssl-devel libzstd-devel blake3-devel boost-devel fuse3-devel || true
+        $SUDO_CMD dnf install -y -q git cmake gcc-c++ pkg-config openssl-devel libzstd-devel blake3-devel boost-devel fuse3-devel || true
     elif command -v pacman >/dev/null 2>&1; then
         echo "==> Installing build dependencies via pacman..."
-        sudo pacman -Sy --noconfirm --needed git cmake gcc pkg-config openssl zstd libblake3 boost fuse3 || true
+        $SUDO_CMD pacman -Sy --noconfirm --needed git cmake gcc pkg-config openssl zstd libblake3 boost fuse3 || true
     elif command -v apk >/dev/null 2>&1; then
         echo "==> Installing build dependencies via apk (musl: source build required)..."
-        sudo apk add --no-cache git cmake g++ make pkgconfig openssl-dev zstd-dev blake3-dev boost-dev fuse3-dev linux-headers || true
+        $SUDO_CMD apk add --no-cache git cmake g++ make pkgconfig openssl-dev zstd-dev blake3-dev boost-dev fuse3-dev linux-headers || true
     elif command -v zypper >/dev/null 2>&1; then
         echo "==> Installing build dependencies via zypper..."
-        sudo zypper install -y git cmake gcc14-c++ pkg-config libopenssl-devel libzstd-devel libblake3-devel boost-devel fuse3-devel || true
+        $SUDO_CMD zypper install -y git cmake gcc14-c++ pkg-config libopenssl-devel libzstd-devel libblake3-devel boost-devel fuse3-devel || true
     else
-        echo "⚠️  Unknown package manager. Please install manually: cmake, C++23 compiler (g++-14), openssl, zstd, blake3, boost, fuse3." >&2
+        echo "⚠️  Unknown package manager. Please install manually: git, cmake, C++23 compiler (g++-14), openssl, zstd, blake3, boost, fuse3." >&2
     fi
 }
 
@@ -391,29 +401,13 @@ if [ "$DOWNLOAD_SUCCESS" = "true" ]; then
     fi
 fi
 
-# Fallback: Build from source if pre-built binary is unavailable
-echo "ℹ️  Pre-built binary for ${OS}-${ARCH} is not available on release v${VERSION}."
-case "${OS}-${ARCH}" in
-    linux-i686|linux-riscv64|linux-mips*|linux-powerpc*|linux-s390x)
-        echo "⚠️  CPU architecture '${RAW_ARCH}' has no pre-built binary. Attempting source build..." >&2
-        ;;
-esac
-echo "==> Building TeleVault from source (C++23 Native)... (automatic compilation)"
-
-for _tool in git cmake; do
-    if ! command -v "$_tool" >/dev/null 2>&1; then
-        echo "❌ Required tool '$_tool' not found. Installing build dependencies first..." >&2
-        break
-    fi
-done
-if ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1; then
-    echo "❌ No C++ compiler found (need g++-14 or clang++-18 for C++23)." >&2
-fi
+# Fallback: Build from source if pre-built binary is unavailable or incompatible
+echo "ℹ️  Attempting to build TeleVault from source (C++23 Native)..."
 
 if [ "$OS" = "darwin" ]; then
     if ! command -v brew >/dev/null 2>&1; then
-        echo "❌ Homebrew is required on macOS to install dependencies." >&2
-        echo "   Install Homebrew from https://brew.sh and re-run." >&2
+        echo "❌ Error: Homebrew is required on macOS to build TeleVault from source." >&2
+        echo "   Please install Homebrew from https://brew.sh and re-run." >&2
         exit 1
     fi
     echo "==> Installing / updating dependencies via Homebrew..."
@@ -422,7 +416,22 @@ if [ "$OS" = "darwin" ]; then
     brew install cmake boost openssl@3 zstd pkg-config || true
     export PKG_CONFIG_PATH="/opt/homebrew/opt/openssl@3/lib/pkgconfig:/usr/local/opt/openssl@3/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
 else
-    install_linux_build_deps
+    install_linux_build_deps || true
+fi
+
+# Verify build prerequisites
+for _tool in git cmake; do
+    if ! command -v "$_tool" >/dev/null 2>&1; then
+        echo "❌ Error: Required tool '$_tool' is not installed." >&2
+        echo "   Please install '$_tool' using your package manager and re-run." >&2
+        exit 1
+    fi
+done
+
+if ! command -v c++ >/dev/null 2>&1 && ! command -v g++ >/dev/null 2>&1 && ! command -v clang++ >/dev/null 2>&1; then
+    echo "❌ Error: No C++23 compiler found (need g++-14 or clang++-18)." >&2
+    echo "   Please install a modern C++ compiler and re-run." >&2
+    exit 1
 fi
 
 SRC_DIR="$TMP_DIR/source"
@@ -441,13 +450,27 @@ cmake -B "$SRC_DIR/build" -S "$SRC_DIR" \
 
 cmake --build "$SRC_DIR/build" -j"$CORES"
 
+if [ ! -f "$SRC_DIR/build/src/televault" ]; then
+    echo "❌ Error: Compilation failed; 'televault' binary was not produced." >&2
+    exit 1
+fi
+
 echo "==> Installing to ${INSTALL_DIR}..."
 install_file "$SRC_DIR/build/src/televault" "$INSTALL_DIR/televault"
 install_symlink "$INSTALL_DIR/televault" "$INSTALL_DIR/tvt"
+
+if ! "$INSTALL_DIR/tvt" --version >/dev/null 2>&1; then
+    echo "❌ Error: Installed binary failed to run." >&2
+    exit 1
+fi
 
 echo ""
 echo "🎉 TeleVault v${VERSION} compiled and installed successfully!"
 echo "   Binary:  ${INSTALL_DIR}/televault"
 echo "   Symlink: ${INSTALL_DIR}/tvt"
 echo ""
-"$INSTALL_DIR/tvt" --version || true
+if command -v tvt >/dev/null 2>&1; then
+    tvt --version
+else
+    "$INSTALL_DIR/tvt" --version
+fi
