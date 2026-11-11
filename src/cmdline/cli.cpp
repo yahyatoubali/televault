@@ -910,19 +910,19 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
     }
 
     // ── TUI ───────────────────────────────────────────────────────────
-    void cmd_tui(AppContext& ctx) {
+    void cmd_tui(AppContext& ctx, bool demo_mode = false) {
 #if defined(TV_BUILD_TUI) && defined(TV_BUILD_TDLIB)
-        if (!ctx.ensure_vault()) {
-            print_error("Failed to initialize vault for TUI mode. Ensure you are logged in (tvt login) and channel is configured (tvt setup).");
-            return;
-        }
         try {
-            TUI tui(*ctx.vault);
+            if (!demo_mode && std::getenv("TELEVAULT_DEMO") == nullptr) {
+                (void)ctx.ensure_vault();
+            }
+            TUI tui(ctx, demo_mode);
             tui.run();
         } catch (const std::exception& e) {
             print_error(std::format("TUI terminated with error: {}", e.what()));
         }
 #else
+        (void)demo_mode;
         print_error("TeleVault was built without TUI support. Rebuild with -DTV_BUILD_TUI=ON -DTV_BUILD_TDLIB=ON.");
 #endif
     }
@@ -1671,7 +1671,9 @@ void build_cli(CLI::App& app, AppContext& ctx) {
 
     // ── TUI ───────────────────────────────────────────────────────────
     auto* tui = app.add_subcommand("tui", "Launch terminal UI");
-    tui->callback([&ctx]() { cmd_tui(ctx); });
+    auto tui_demo = std::make_shared<bool>(false);
+    tui->add_flag("--demo", *tui_demo, "Launch in offline demo mode with sample files");
+    tui->callback([&ctx, tui_demo]() { cmd_tui(ctx, *tui_demo); });
 
     // ── Preview ───────────────────────────────────────────────────────
     struct PreviewArgs {
