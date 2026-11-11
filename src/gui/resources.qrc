@@ -1,0 +1,19 @@
+<RCC>
+    <qresource prefix="/">
+        <file>resources/televault-gui.svg</file>
+        <file>resources/televault-gui.desktop</file>
+        <file>qml/Main.qml</file>
+        <file>qml/Theme.qml</file>
+        <file>qml/qmldir</file>
+        <file>qml/components/Header.qml</file>
+        <file>qml/components/Sidebar.qml</file>
+        <file>qml/components/Toast.qml</file>
+        <file>qml/views/FilesView.qml</file>
+        <file>qml/views/TransfersView.qml</file>
+        <file>qml/views/TrashView.qml</file>
+        <file>qml/views/SettingsView.qml</file>
+        <file>qml/dialogs/FileDetailsDialog.qml</file>
+        <file>qml/dialogs/UploadDialog.qml</file>
+        <file>qml/dialogs/ShareDialog.qml</file>
+    </qresource>
+</RCC>

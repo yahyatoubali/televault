@@ -922,6 +922,12 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
                 (void)::system(cmd.c_str());
                 return;
             }
+            std::filesystem::path gui_sub_bin = self_path.parent_path() / "gui" / "televault-gui";
+            if (std::filesystem::exists(gui_sub_bin)) {
+                std::string cmd = "\"" + gui_sub_bin.string() + "\" &";
+                (void)::system(cmd.c_str());
+                return;
+            }
         }
         if (::system("which televault-gui >/dev/null 2>&1") == 0) {
             (void)::system("televault-gui &");

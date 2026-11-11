@@ -233,3 +233,14 @@ install(TARGETS televault DESTINATION bin)
 install(CODE "
     execute_process(COMMAND \${CMAKE_COMMAND} -E create_symlink televault \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/bin/tvt\")
 ")
+
+# ── Desktop GUI Application ───────────────────────────────────────────
+if(TV_BUILD_GUI)
+    find_package(Qt6 COMPONENTS Core Gui Quick QuickControls2 Widgets Svg QUIET)
+    if(Qt6_FOUND)
+        message(STATUS "TeleVault: Building Desktop GUI (Qt6 v${Qt6_VERSION})")
+        add_subdirectory(gui)
+    else()
+        message(STATUS "TeleVault: Qt6 not found, skipping Desktop GUI build.")
+    endif()
+endif()
