@@ -96,7 +96,11 @@ echo "🛡️  TeleVault Universal Installer v${VERSION}"
 echo "   Platform: ${OS}-${ARCH} (${RAW_ARCH})"
 
 # 4. Determine Install Destination
-if [ "$OS" = "darwin" ]; then
+if [ -n "${TELEVAULT_INSTALL_DIR:-}" ]; then
+    INSTALL_DIR="$TELEVAULT_INSTALL_DIR"
+elif [ -n "${INSTALL_DIR:-}" ]; then
+    INSTALL_DIR="$INSTALL_DIR"
+elif [ "$OS" = "darwin" ]; then
     if [ -d "/opt/homebrew/bin" ] && [ -w "/opt/homebrew/bin" ]; then
         INSTALL_DIR="/opt/homebrew/bin"
     elif [ -w "/usr/local/bin" ] || [ "$(id -u)" -eq 0 ]; then
@@ -193,13 +197,6 @@ check_runtime_deps() {
     fi
     return 0
 }
-
-TARBALL="televault-v${VERSION}-${OS}-${ARCH}.tar.gz"
-DOWNLOAD_URL="https://github.com/${REPO}/releases/download/v${VERSION}/${TARBALL}"
-CHECKSUM_URL="${DOWNLOAD_URL}.sha256"
-
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
 
 verify_sha256() {
     local checksum_file="$1"
