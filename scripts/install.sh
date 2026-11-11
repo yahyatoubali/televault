@@ -65,14 +65,28 @@ esac
 VERSION="${1:-}"
 if [ -z "$VERSION" ]; then
     echo "🔍 Fetching latest TeleVault release version from GitHub..."
-    LATEST_TAG=$(curl -sSL -H "Accept: application/vnd.github.v3+json" \
-        "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null \
-        | grep -m1 '"tag_name":' | sed -E 's/.*"tag_name":[[:space:]]*"([^"]+)".*/\1/' || true)
+    # Prefer following releases/latest redirect to avoid unauthenticated API rate limits (60 req/hr)
+    REDIRECT_URL=$(curl -fsSLI -o /dev/null -w "%{url_effective}" "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)
+    REDIRECT_URL="${REDIRECT_URL%/}"
+    LATEST_TAG="${REDIRECT_URL##*/}"
 
-    if [ -n "$LATEST_TAG" ] && [ "$LATEST_TAG" != "null" ]; then
+    if [ -n "$LATEST_TAG" ] && [ "$LATEST_TAG" != "latest" ] && [ "$LATEST_TAG" != "releases" ]; then
         VERSION="${LATEST_TAG#v}"
     else
-        VERSION="4.0.3"
+        # Fallback to GitHub API if redirect did not yield tag
+        LATEST_TAG=$(curl -sSL -H "Accept: application/vnd.github.v3+json" \
+            "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null \
+            | grep -m1 '"tag_name":' | sed -E 's/.*"tag_name":[[:space:]]*"([^"]+)".*/\1/' || true)
+        if [ -n "$LATEST_TAG" ] && [ "$LATEST_TAG" != "null" ]; then
+            VERSION="${LATEST_TAG#v}"
+        fi
+    fi
+
+    if [ -z "$VERSION" ]; then
+        echo "❌ Error: Failed to resolve the latest TeleVault release version from GitHub." >&2
+        echo "   Please check your network connection or specify a version explicitly, e.g.:" >&2
+        echo "     curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh | bash -s -- v4.0.3" >&2
+        exit 1
     fi
 else
     VERSION="${VERSION#v}"
