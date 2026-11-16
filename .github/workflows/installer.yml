@@ -1,0 +1,179 @@
+name: One-Line Installer Verification
+
+on:
+  push:
+    branches: [main, master, dev]
+    paths:
+      - 'scripts/install.sh'
+      - '.github/workflows/installer.yml'
+    tags:
+      - 'v*'
+  pull_request:
+    branches: [main, master, dev]
+    paths:
+      - 'scripts/install.sh'
+      - '.github/workflows/installer.yml'
+  workflow_dispatch:
+
+jobs:
+  test-host:
+    name: Host (${{ matrix.os }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            runner: ubuntu-24.04
+            shell_cmd: 'bash -l -c "tvt --version"'
+          - os: macos-14
+            runner: macos-14
+            shell_cmd: 'zsh -l -c "tvt --version"'
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Start Local HTTP Server for Installer Script
+        run: |
+          python3 -m http.server 8080 --directory scripts &
+          echo "SERVER_PID=$!" >> $GITHUB_ENV
+          sleep 2
+
+      - name: Run One-Liner Installer (curl | bash)
+        run: |
+          INSTALL_LOG=$(mktemp)
+          echo "INSTALL_LOG=$INSTALL_LOG" >> $GITHUB_ENV
+          curl -fsSL http://127.0.0.1:8080/install.sh | bash 2>&1 | tee "$INSTALL_LOG"
+
+      - name: Verify SHA256 Checksum Verification
+        run: |
+          grep -q "SHA256 checksum verified successfully" "${{ env.INSTALL_LOG }}" || {
+            echo "Error: Checksum verification was not performed or failed!" >&2
+            exit 1
+          }
+
+      - name: Verify No Silent Fallback to Source Build
+        run: |
+          if grep -qE "Falling back to source build|Building TeleVault from source" "${{ env.INSTALL_LOG }}"; then
+            echo "Error: Unexpected silent fallback to source build on official release platform!" >&2
+            exit 1
+          fi
+
+      - name: Verify tvt in Fresh Shell
+        run: |
+          ${{ matrix.shell_cmd }}
+
+      - name: Stop Local HTTP Server
+        if: always()
+        run: |
+          if [ -n "${{ env.SERVER_PID }}" ]; then
+            kill "${{ env.SERVER_PID }}" 2>/dev/null || true
+          fi
+
+  test-containers:
+    name: Container (${{ matrix.distro }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: "ubuntu:24.04"
+            expected: "success"
+          - distro: "fedora:40"
+            expected: "success"
+          - distro: "archlinux:latest"
+            expected: "success"
+          - distro: "debian:bookworm"
+            expected: "incompatible_glibc"
+          - distro: "alpine:latest"
+            expected: "musl_incompatible"
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Start Local HTTP Server for Installer Script
+        run: |
+          python3 -m http.server 8080 --directory scripts &
+          echo "SERVER_PID=$!" >> $GITHUB_ENV
+          sleep 2
+
+      - name: Test Installer in Container (${{ matrix.distro }})
+        run: |
+          DISTRO="${{ matrix.distro }}"
+          EXPECTED="${{ matrix.expected }}"
+
+          case "$DISTRO" in
+            "ubuntu:24.04")
+              docker run --rm --network host ubuntu:24.04 bash -c '
+                apt-get update -qq >/dev/null
+                apt-get install -y -qq curl ca-certificates tar >/dev/null
+                useradd -m -s /bin/bash testuser
+                su - testuser -c "curl -fsSL http://127.0.0.1:8080/install.sh | bash"
+                echo "Testing fresh login shell..."
+                su - testuser -c "tvt --version"
+              '
+              ;;
+            "fedora:40")
+              docker run --rm --network host fedora:40 bash -c '
+                dnf install -y -q util-linux which >/dev/null
+                useradd -m -s /bin/bash testuser
+                su - testuser -c "curl -fsSL http://127.0.0.1:8080/install.sh | bash"
+                echo "Testing fresh login shell..."
+                su - testuser -c "tvt --version"
+              '
+              ;;
+            "archlinux:latest")
+              docker run --rm --network host archlinux:latest bash -c '
+                useradd -m -s /bin/bash testuser
+                su - testuser -c "curl -fsSL http://127.0.0.1:8080/install.sh | bash"
+                echo "Testing fresh login shell..."
+                su - testuser -c "tvt --version"
+              '
+              ;;
+            "debian:bookworm")
+              # Debian 12 has glibc 2.36; prebuilt binary requires glibc >= 2.38.
+              # Installer must reject broken binary and exit with non-zero error.
+              docker run --rm --network host debian:bookworm bash -c '
+                apt-get update -qq >/dev/null
+                apt-get install -y -qq curl ca-certificates tar >/dev/null
+                useradd -m -s /bin/bash testuser
+                OUT=$(su - testuser -c "curl -fsSL http://127.0.0.1:8080/install.sh | bash" 2>&1 || echo "EXIT_CODE=$?")
+                echo "$OUT"
+                if ! echo "$OUT" | grep -q "EXIT_CODE="; then
+                  echo "Error: Installer was expected to fail on older Debian glibc, but exited 0!" >&2
+                  exit 1
+                fi
+                if ! echo "$OUT" | grep -qE "version \`GLIBC_|incompatible libc"; then
+                  echo "Error: Installer did not report glibc incompatibility on Debian 12!" >&2
+                  exit 1
+                fi
+              '
+              ;;
+            "alpine:latest")
+              # Alpine has musl libc; prebuilt binary requires glibc.
+              # Installer must detect musl, reject glibc binary, and exit with non-zero error.
+              docker run --rm --network host alpine:latest sh -c '
+                apk add --no-cache curl ca-certificates tar bash >/dev/null
+                adduser -D -s /bin/bash testuser
+                OUT=$(su - testuser -c "curl -fsSL http://127.0.0.1:8080/install.sh | bash" 2>&1 || echo "EXIT_CODE=$?")
+                echo "$OUT"
+                if ! echo "$OUT" | grep -q "EXIT_CODE="; then
+                  echo "Error: Installer was expected to fail on Alpine/musl, but exited 0!" >&2
+                  exit 1
+                fi
+                if ! echo "$OUT" | grep -q "musl"; then
+                  echo "Error: Installer did not report musl incompatibility on Alpine!" >&2
+                  exit 1
+                fi
+              '
+              ;;
+          esac
+
+      - name: Stop Local HTTP Server
+        if: always()
+        run: |
+          if [ -n "${{ env.SERVER_PID }}" ]; then
+            kill "${{ env.SERVER_PID }}" 2>/dev/null || true
+          fi
