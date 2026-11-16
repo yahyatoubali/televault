@@ -111,5 +111,26 @@ TEST(TuiTest, DefaultOpenerCommand) {
     std::string cmd = tv::tui::get_default_opener_command("/tmp/test.mp4");
     EXPECT_FALSE(cmd.empty());
     EXPECT_NE(cmd.find("test.mp4"), std::string::npos);
+
+    // Test with spaces and quotes
+    std::string safe_cmd = tv::tui::get_default_opener_command("/tmp/my file's name.pdf");
+    EXPECT_FALSE(safe_cmd.empty());
+    EXPECT_NE(safe_cmd.find("my file"), std::string::npos);
+}
+
+TEST(TuiTest, FilterFileIndicesEmptyAndBoundary) {
+    std::vector<tv::FileEntry> empty_files;
+    auto res_empty = tv::tui::filter_file_indices(empty_files, "any");
+    EXPECT_TRUE(res_empty.empty());
+
+    std::vector<tv::FileEntry> files = {
+        {.id = "f1", .name = "data.bin", .size = 0, .hash = "h1", .created_at = std::chrono::system_clock::now()},
+    };
+    auto match = tv::tui::filter_file_indices(files, "data");
+    ASSERT_EQ(match.size(), 1);
+    EXPECT_EQ(match[0], 0);
+
+    auto no_match = tv::tui::filter_file_indices(files, "xyz");
+    EXPECT_TRUE(no_match.empty());
 }
 
