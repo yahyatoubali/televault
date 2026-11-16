@@ -183,6 +183,23 @@ tvt tui
 - **Transfers**: Press `u` for interactive upload modal, `d` for download modal with live progress gauge.
 - **File Management**: Press `x` / `Del` for safe deletion modal, `r` / `F5` to refresh from channel, `?` for full help.
 
+### Desktop Graphical User Interface (`tvt gui` / `televault-gui`)
+
+TeleVault includes a modern, high-performance desktop GUI application built with native C++23 and Qt6 / QML:
+
+```bash
+tvt gui
+# or directly:
+televault-gui
+```
+
+- **Vault Explorer**: Interactive file browsing, real-time search, and category filters (Media, Documents, Archives, Code).
+- **Drag & Drop Uploads**: Drag any file or directory directly onto the window to automatically encrypt and upload to your vault.
+- **Transfer Queue**: Real-time progress monitoring with bytes transferred, transfer speeds, and cancellation controls.
+- **Cryptographic Details**: Inspect Blake3 checksums, Argon2id KDF parameters, chunk offsets, and compression ratios.
+- **Encrypted Trash Bin**: Recover deleted files or permanently purge them.
+- **Desktop Integration**: Installs `.desktop` launcher and high-resolution scalable icon into system app menus.
+
 ### Core Vault Operations
 
 ```bash

@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="50%" stop-color="#1e1b4b" />
+      <stop offset="100%" stop-color="#0f172a" />
+    </linearGradient>
+    <linearGradient id="shieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="40%" stop-color="#6366f1" />
+      <stop offset="100%" stop-color="#10b981" />
+    </linearGradient>
+    <linearGradient id="planeGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e0e7ff" />
+    </linearGradient>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="16" result="blur" />
+      <feComposite in="SourceGraphic" in2="blur" operator="over" />
+    </filter>
+  </defs>
+
+  <!-- Background rounded squircle -->
+  <rect width="512" height="512" rx="112" fill="url(#bgGrad)" />
+
+  <!-- Subtle inner border -->
+  <rect x="8" y="8" width="496" height="496" rx="104" fill="none" stroke="#334155" stroke-width="2" stroke-opacity="0.4" />
+
+  <!-- Vault Shield Outer Glow -->
+  <path d="M256 64 C350 64 400 100 400 190 C400 310 290 410 256 448 C222 410 112 310 112 190 C112 100 162 64 256 64 Z"
+        fill="none" stroke="url(#shieldGrad)" stroke-width="18" stroke-linejoin="round" filter="url(#glow)" opacity="0.8" />
+
+  <!-- Vault Shield Body -->
+  <path d="M256 80 C336 80 380 112 380 190 C380 296 284 386 256 422 C228 386 132 296 132 190 C132 112 176 80 256 80 Z"
+        fill="#1e293b" fill-opacity="0.75" stroke="url(#shieldGrad)" stroke-width="8" stroke-linejoin="round" />
+
+  <!-- Telegram Paper Plane In Vault -->
+  <g transform="translate(146, 150) scale(0.85)">
+    <!-- Main Plane Body -->
+    <path d="M30 135 L230 40 L160 215 L108 162 L55 180 Z" fill="url(#planeGrad)" />
+    <!-- Wing Fold Shadow -->
+    <path d="M108 162 L160 215 L142 152 Z" fill="#c7d2fe" />
+    <path d="M108 162 L230 40 L142 152 Z" fill="#e0e7ff" />
+  </g>
+
+  <!-- Lock Ring Motif at Top of Shield -->
+  <circle cx="256" cy="130" r="14" fill="none" stroke="#38bdf8" stroke-width="5" />
+  <rect x="252" y="140" width="8" height="12" rx="2" fill="#38bdf8" />
+</svg>

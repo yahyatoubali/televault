@@ -231,13 +231,21 @@ namespace {
         }
     }
 
-    void cmd_whoami(AppContext& ctx) {
+    void cmd_whoami(AppContext& ctx, bool json_output = false) {
         if (!ctx.tg_client.connect() || !ctx.tg_client.is_authorized()) {
+            if (json_output) {
+                std::println("{{\"authenticated\":false}}");
+                return;
+            }
             print_error("Not authenticated. Use 'login' first.");
             return;
         }
         auto username = ctx.tg_client.get_my_username();
         auto user_id = ctx.tg_client.get_my_id();
+        if (json_output) {
+            std::println("{{\"authenticated\":true,\"username\":\"{}\",\"id\":{}}}", username, user_id);
+            return;
+        }
         print_info(std::format("User: @{} (ID: {})", username, user_id));
     }
 
@@ -641,7 +649,7 @@ _televault() {
     local cur prev words cword
     _init_completion || return
 
-    local commands="login logout setup whoami push pull ls cat find search info stat rm verify recover gc tui preview stream mount serve serve-s3 share trash restore versions backup schedule watch completion"
+    local commands="login logout setup whoami push pull ls cat find search info stat rm verify recover gc tui gui preview stream mount serve serve-s3 share trash restore versions backup schedule watch completion"
 
     if [[ $cword -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "$commands" -- "$cur") )
@@ -701,6 +709,7 @@ _televault() {
         'recover:Recover vault index from channel history'
         'gc:Garbage collection'
         'tui:Launch terminal user interface'
+        'gui:Launch desktop GUI application'
         'preview:Preview a file'
         'stream:Stream media file with HTTP Range'
         'mount:Mount FUSE filesystem'
@@ -755,7 +764,7 @@ _televault "$@"
 )ZSH" << std::endl;
         } else if (shell == "fish") {
             std::cout << R"FISH(# TeleVault Fish Completion
-set -l commands login logout setup whoami push pull ls cat find search info stat rm verify recover gc tui preview stream mount serve serve-s3 share trash restore versions backup schedule watch completion
+set -l commands login logout setup whoami push pull ls cat find search info stat rm verify recover gc tui gui preview stream mount serve serve-s3 share trash restore versions backup schedule watch completion
 
 complete -c tvt -f -n "not __fish_seen_subcommand_from $commands" -a "$commands"
 complete -c televault -f -n "not __fish_seen_subcommand_from $commands" -a "$commands"
@@ -925,6 +934,35 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         (void)demo_mode;
         print_error("TeleVault was built without TUI support. Rebuild with -DTV_BUILD_TUI=ON -DTV_BUILD_TDLIB=ON.");
 #endif
+    }
+
+    // ── GUI ───────────────────────────────────────────────────────────
+    void cmd_gui() {
+        std::filesystem::path self_path;
+        std::error_code ec;
+#if defined(__linux__)
+        self_path = std::filesystem::read_symlink("/proc/self/exe", ec);
+#endif
+        if (!self_path.empty()) {
+            std::filesystem::path gui_bin = self_path.parent_path() / "televault-gui";
+            if (std::filesystem::exists(gui_bin)) {
+                std::string cmd = "\"" + gui_bin.string() + "\" &";
+                (void)::system(cmd.c_str());
+                return;
+            }
+            std::filesystem::path gui_sub_bin = self_path.parent_path() / "gui" / "televault-gui";
+            if (std::filesystem::exists(gui_sub_bin)) {
+                std::string cmd = "\"" + gui_sub_bin.string() + "\" &";
+                (void)::system(cmd.c_str());
+                return;
+            }
+        }
+        if (::system("which televault-gui >/dev/null 2>&1") == 0) {
+            (void)::system("televault-gui &");
+            return;
+        }
+        print_error("TeleVault GUI (televault-gui) was not found in PATH or alongside televault.");
+        print_info("Ensure televault-gui is installed or build with -DTV_BUILD_GUI=ON.");
     }
 
     // ── Preview ───────────────────────────────────────────────────────
@@ -1327,9 +1365,20 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
 #endif
     }
 
-    void cmd_trash_list(AppContext& ctx) {
+    void cmd_trash_list(AppContext& ctx, bool json_output = false) {
         ensure_vault(ctx);
         auto trashed = ctx.vault->list_trash();
+        if (json_output) {
+            std::println("[");
+            for (size_t i = 0; i < trashed.size(); ++i) {
+                const auto& f = trashed[i];
+                std::println("  {{\"name\":\"{}\",\"size\":{},\"created_at\":\"{}\",\"version\":{}}}",
+                             f.name, f.size, f.created_at, f.version);
+                if (i < trashed.size() - 1) std::println(",");
+            }
+            std::println("]");
+            return;
+        }
         if (trashed.empty()) {
             print_info("Encrypted trash is empty.");
             return;
@@ -1501,8 +1550,10 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     auto* channel = app.add_subcommand("channel", "Show current channel info");
     channel->callback([&ctx]() { cmd_channel(ctx); });
 
+    auto whoami_json = std::make_shared<bool>(false);
     auto* whoami = app.add_subcommand("whoami", "Show Telegram account info");
-    whoami->callback([&ctx]() { cmd_whoami(ctx); });
+    whoami->add_flag("--json", *whoami_json, "JSON output");
+    whoami->callback([&ctx, whoami_json]() { cmd_whoami(ctx, *whoami_json); });
 
     // ── File operation subcommands ────────────────────────────────────
     struct PushArgs {
@@ -1669,11 +1720,14 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     gc->add_flag("--clean-partials", gc_args->clean, "Clean partial uploads");
     gc->callback([&ctx, gc_args]() { cmd_gc(ctx, gc_args->force, gc_args->clean); });
 
-    // ── TUI ───────────────────────────────────────────────────────────
+    // ── TUI & GUI ─────────────────────────────────────────────────────
     auto* tui = app.add_subcommand("tui", "Launch terminal UI");
     auto tui_demo = std::make_shared<bool>(false);
     tui->add_flag("--demo", *tui_demo, "Launch in offline demo mode with sample files");
     tui->callback([&ctx, tui_demo]() { cmd_tui(ctx, *tui_demo); });
+
+    auto* gui = app.add_subcommand("gui", "Launch desktop GUI application");
+    gui->callback([]() { cmd_gui(); });
 
     // ── Preview ───────────────────────────────────────────────────────
     struct PreviewArgs {
@@ -1754,8 +1808,10 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     });
 
     auto* trash = app.add_subcommand("trash", "Encrypted trash bin management");
+    auto trash_json = std::make_shared<bool>(false);
     auto* trash_list = trash->add_subcommand("list", "List files in trash");
-    trash_list->callback([&ctx]() { cmd_trash_list(ctx); });
+    trash_list->add_flag("--json", *trash_json, "JSON output");
+    trash_list->callback([&ctx, trash_json]() { cmd_trash_list(ctx, *trash_json); });
     auto* trash_empty = trash->add_subcommand("empty", "Permanently remove all files in trash");
     trash_empty->callback([&ctx]() { cmd_trash_empty(ctx); });
     // NOTE: no group-level callback here on purpose — CLI11 also runs the

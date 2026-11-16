@@ -37,4 +37,15 @@ add_executable(bench_throughput bench_throughput.cpp)
 target_include_directories(bench_throughput PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(bench_throughput PRIVATE tv_core pthread)
 
+if(TV_BUILD_GUI AND Qt6_FOUND)
+    set(CMAKE_AUTOMOC ON)
+    add_executable(test_gui_models
+        test_gui_models.cpp
+        ../src/gui/file_list_model.cpp
+        ../src/gui/transfer_model.cpp
+    )
+    target_include_directories(test_gui_models PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/gui)
+    target_link_libraries(test_gui_models PRIVATE Qt6::Core GTest::gtest_main pthread)
+    add_test(NAME test_gui_models COMMAND test_gui_models)
+endif()
 
