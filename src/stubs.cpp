@@ -49,8 +49,18 @@ bool TelegramClient::pin_message(int64_t, int64_t) { return false; }
 
 bool TelegramClient::download_file(int32_t, FileProgressCallback) const { return false; }
 bool TelegramClient::download_file_by_message(int64_t, int64_t, FileProgressCallback) const { return false; }
+std::future<bool> TelegramClient::download_file_by_message_async(int64_t, int64_t, FileProgressCallback) const {
+    std::promise<bool> p;
+    p.set_value(false);
+    return p.get_future();
+}
 std::optional<FileInfo> TelegramClient::get_file_info(int32_t) const { return std::nullopt; }
 TelegramClient::FileSendResult TelegramClient::send_file_with_id(int64_t, const std::string&, int64_t) { return {}; }
+std::future<TelegramClient::FileSendResult> TelegramClient::send_file_with_id_async(int64_t, const std::string&, int64_t) {
+    std::promise<TelegramClient::FileSendResult> p;
+    p.set_value({});
+    return p.get_future();
+}
 
 std::string TelegramClient::get_my_username() const { return {}; }
 int64_t TelegramClient::get_my_id() const { return 0; }

@@ -204,6 +204,16 @@ public:
         uint64_t bytes_processed = 0;
         uint64_t deduplicated_bytes = 0;
 
+        // Structure to hold in-flight chunk upload state for pipelined uploads
+        struct PendingUpload {
+            ChunkInfo ci;
+            std::filesystem::path tmp_path;
+            int64_t target_channel;
+            uint64_t raw_chunk_size;
+            std::future<TelegramClient::FileSendResult> future;
+        };
+        std::vector<PendingUpload> in_flight_uploads;
+
         for (uint64_t chunk_idx = 0; chunk_idx < total_chunks; ++chunk_idx) {
             auto [current_offset, this_chunk_size] = chunk_ranges[chunk_idx];
 
@@ -328,37 +338,56 @@ public:
             chunk_data.clear();
             chunk_data.shrink_to_fit();
 
-            if (cb) {
-                cb({bytes_processed, file_size,
-                    std::format("Uploading chunk {}/{}...", chunk_idx + 1, total_chunks), 0});
-            }
-
             int64_t target_channel = channel_id_;
             if (!shard_channel_ids_.empty()) {
                 target_channel = shard_channel_ids_[chunk_idx % shard_channel_ids_.size()];
             }
 
-            auto send_result = tg.send_file_with_id(target_channel, tmp.string(), meta_msg_id);
-            std::filesystem::remove(tmp);
+            auto launch_upload = [&](ChunkInfo chunk_info, std::filesystem::path path, int64_t channel, uint64_t raw_len) {
+                auto fut = tg.send_file_with_id_async(channel, path.string(), meta_msg_id);
+                in_flight_uploads.push_back({std::move(chunk_info), std::move(path), channel, raw_len, std::move(fut)});
+            };
 
-            if (send_result.message_id == 0) {
-                spdlog::error("Failed to upload chunk {}", chunk_idx);
-                return false;
-            }
+            launch_upload(std::move(ci), tmp, target_channel, this_chunk_size);
 
-            ci.message_id = send_result.message_id;
-            ci.file_id = send_result.file_id;
-            ci.channel_id = target_channel;
-            if (journal) {
-                journal->record_chunk(ci);
-                journal->save();
-            }
-            meta.chunks.push_back(std::move(ci));
-
-            bytes_processed += this_chunk_size;
             if (cb) {
                 cb({bytes_processed, file_size,
-                    std::format("Uploaded chunk {}/{}", chunk_idx + 1, total_chunks), 0});
+                    std::format("Uploading chunk {}/{} (pipelined)...", chunk_idx + 1, total_chunks), 0});
+            }
+
+            // Windowed concurrency: maintain up to 4 uploads in-flight simultaneously
+            constexpr size_t kMaxConcurrentUploads = 4;
+            while (in_flight_uploads.size() >= kMaxConcurrentUploads || (chunk_idx + 1 == total_chunks && !in_flight_uploads.empty())) {
+                auto& cur = in_flight_uploads.front();
+                auto send_result = cur.future.get();
+                std::filesystem::remove(cur.tmp_path);
+
+                if (send_result.message_id == 0) {
+                    spdlog::error("Failed to upload chunk {}", cur.ci.index);
+                    for (auto& remaining : in_flight_uploads) {
+                        try { remaining.future.wait_for(std::chrono::seconds(1)); } catch (...) {}
+                        std::filesystem::remove(remaining.tmp_path);
+                    }
+                    in_flight_uploads.clear();
+                    return false;
+                }
+
+                cur.ci.message_id = send_result.message_id;
+                cur.ci.file_id = send_result.file_id;
+                cur.ci.channel_id = cur.target_channel;
+                if (journal) {
+                    journal->record_chunk(cur.ci);
+                    journal->save();
+                }
+                bytes_processed += cur.raw_chunk_size;
+                meta.chunks.push_back(std::move(cur.ci));
+
+                if (cb) {
+                    cb({bytes_processed, file_size,
+                        std::format("Uploaded chunk {}/{}", meta.chunks.size(), total_chunks), 0});
+                }
+
+                in_flight_uploads.erase(in_flight_uploads.begin());
             }
         }
 
@@ -498,21 +527,61 @@ public:
             reinterpret_cast<const uint8_t*>(salt_str.data()), salt_str.size());
 
         uint64_t total = 0;
-        for (auto& ci : meta->chunks) {
+        size_t total_chunks = meta->chunks.size();
+
+        // Pipelined download: prefetch upcoming chunks asynchronously
+        struct InFlightDownload {
+            size_t chunk_idx;
+            int64_t chunk_channel;
+            int64_t chunk_mid;
+            std::future<bool> future;
+        };
+
+        std::vector<InFlightDownload> in_flight_downloads;
+        constexpr size_t kMaxConcurrentDownloads = 4;
+        size_t next_prefetch_idx = 0;
+
+        auto prefetch_next = [&]() {
+            while (in_flight_downloads.size() < kMaxConcurrentDownloads && next_prefetch_idx < total_chunks) {
+                const auto& ci = meta->chunks[next_prefetch_idx];
+                int64_t chunk_channel = (ci.channel_id != 0) ? ci.channel_id : channel_id_;
+                int64_t chunk_mid = (ci.message_id != 0) ? ci.message_id : meta->metadata_message_id;
+                auto fut = tg.download_file_by_message_async(chunk_channel, chunk_mid);
+                in_flight_downloads.push_back({next_prefetch_idx, chunk_channel, chunk_mid, std::move(fut)});
+                next_prefetch_idx++;
+            }
+        };
+
+        prefetch_next();
+
+        for (size_t chunk_idx = 0; chunk_idx < total_chunks; ++chunk_idx) {
+            const auto& ci = meta->chunks[chunk_idx];
             if (cb) {
                 cb({total, meta->size,
                     std::format("Chunk {}/{}...", ci.index + 1, meta->chunks.size()), 0});
             }
 
-            int64_t chunk_channel = (ci.channel_id != 0) ? ci.channel_id : channel_id_;
-            int64_t chunk_mid = (ci.message_id != 0) ? ci.message_id : meta->metadata_message_id;
-            if (!tg.download_file_by_message(chunk_channel, chunk_mid)) {
+            // Ensure our target chunk is in-flight and wait for it
+            if (in_flight_downloads.empty() || in_flight_downloads.front().chunk_idx != chunk_idx) {
+                int64_t chunk_channel = (ci.channel_id != 0) ? ci.channel_id : channel_id_;
+                int64_t chunk_mid = (ci.message_id != 0) ? ci.message_id : meta->metadata_message_id;
+                auto fut = tg.download_file_by_message_async(chunk_channel, chunk_mid);
+                in_flight_downloads.insert(in_flight_downloads.begin(), {chunk_idx, chunk_channel, chunk_mid, std::move(fut)});
+            }
+
+            auto cur = std::move(in_flight_downloads.front());
+            in_flight_downloads.erase(in_flight_downloads.begin());
+
+            if (!cur.future.get()) {
                 spdlog::error("Failed to download chunk {}", ci.index);
                 std::filesystem::remove(temp_output);
                 return false;
             }
 
-            auto msg = tg.get_message(chunk_channel, chunk_mid);
+            // Keep pipeline filled
+            prefetch_next();
+
+            auto msg = tg.get_message(cur.chunk_channel, cur.chunk_mid);
             auto finfo = tg.get_file_info(msg.file_id);
             if (!finfo || finfo->local_path.empty()) {
                 spdlog::error("Cannot locate downloaded file for chunk {}", ci.index);

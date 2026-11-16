@@ -9,6 +9,7 @@
 #include <span>
 #include <mutex>
 #include <atomic>
+#include <future>
 
 namespace tv {
 
@@ -69,12 +70,14 @@ public:
     // File operations
     bool download_file(int32_t file_id, FileProgressCallback cb = {}) const;
     bool download_file_by_message(int64_t chat_id, int64_t msg_id, FileProgressCallback cb = {}) const;
+    std::future<bool> download_file_by_message_async(int64_t chat_id, int64_t msg_id, FileProgressCallback cb = {}) const;
     std::optional<FileInfo> get_file_info(int32_t file_id) const;
     struct FileSendResult {
         int64_t message_id{};
         int32_t file_id{};
     };
     FileSendResult send_file_with_id(int64_t chat_id, const std::string& file_path, int64_t reply_to = 0);
+    std::future<FileSendResult> send_file_with_id_async(int64_t chat_id, const std::string& file_path, int64_t reply_to = 0);
 
     // Whoami
     std::string get_my_username() const;

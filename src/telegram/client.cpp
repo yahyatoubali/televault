@@ -69,6 +69,15 @@ static std::optional<int> extract_flood_wait(const tda::error& err) {
     return std::nullopt;
 }
 
+// Asynchronously wait for flood wait duration using condition variable timer without blocking the worker thread indefinitely
+static void async_flood_wait(int wait_seconds) {
+    auto target_time = std::chrono::steady_clock::now() + std::chrono::seconds(wait_seconds + 1);
+    std::mutex mtx;
+    std::condition_variable cv;
+    std::unique_lock lock(mtx);
+    cv.wait_until(lock, target_time);
+}
+
 static std::string extract_text(const tda::message& msg) {
     if (!msg.content_) return {};
     spdlog::debug("extract_text for msg {}: content_id={}", msg.id_, msg.content_->get_id());
@@ -502,7 +511,7 @@ public:
                     auto& err = static_cast<tda::error&>(*result);
                     if (auto wait_s = extract_flood_wait(err)) {
                         spdlog::warn("send_text hit FLOOD_WAIT: backing off for {}s (attempt {}/5)", *wait_s, attempt + 1);
-                        std::this_thread::sleep_for(std::chrono::seconds(*wait_s + 1));
+                        async_flood_wait(*wait_s);
                         continue;
                     }
                     spdlog::error("send_text failed: {} (code {})", err.message_, err.code_);
@@ -529,7 +538,7 @@ public:
                     auto& err = static_cast<tda::error&>(*upload_result);
                     if (auto wait_s = extract_flood_wait(err)) {
                         spdlog::warn("uploadFile hit FLOOD_WAIT: backing off for {}s", *wait_s);
-                        std::this_thread::sleep_for(std::chrono::seconds(*wait_s + 1));
+                        async_flood_wait(*wait_s);
                         continue;
                     }
                     spdlog::error("File upload failed: {} (code {})", err.message_, err.code_);
@@ -556,7 +565,7 @@ public:
                     auto& err = static_cast<tda::error&>(*result);
                     if (auto wait_s = extract_flood_wait(err)) {
                         spdlog::warn("sendMessage document hit FLOOD_WAIT: backing off for {}s", *wait_s);
-                        std::this_thread::sleep_for(std::chrono::seconds(*wait_s + 1));
+                        async_flood_wait(*wait_s);
                         continue;
                     }
                 }
@@ -586,7 +595,7 @@ public:
                     auto& err = static_cast<tda::error&>(*result);
                     if (auto wait_s = extract_flood_wait(err)) {
                         spdlog::warn("edit_message hit FLOOD_WAIT: backing off for {}s", *wait_s);
-                        std::this_thread::sleep_for(std::chrono::seconds(*wait_s + 1));
+                        async_flood_wait(*wait_s);
                         continue;
                     }
                     spdlog::warn("edit_message failed for msg {}: {} (code {})",
@@ -684,7 +693,7 @@ public:
                     auto& err = static_cast<tda::error&>(*upload_result);
                     if (auto wait_s = extract_flood_wait(err)) {
                         spdlog::warn("uploadFile hit FLOOD_WAIT: backing off for {}s", *wait_s);
-                        std::this_thread::sleep_for(std::chrono::seconds(*wait_s + 1));
+                        async_flood_wait(*wait_s);
                         continue;
                     }
                 }
@@ -710,7 +719,7 @@ public:
                 auto& err = static_cast<tda::error&>(*send_result);
                 if (auto wait_s = extract_flood_wait(err)) {
                     spdlog::warn("sendMessage document hit FLOOD_WAIT: backing off for {}s", *wait_s);
-                    std::this_thread::sleep_for(std::chrono::seconds(*wait_s + 1));
+                    async_flood_wait(*wait_s);
                     continue;
                 }
             }
@@ -723,6 +732,18 @@ public:
         }
 
         return result;
+    }
+
+    std::future<TelegramClient::FileSendResult> send_file_with_id_async(int64_t chat_id, const std::string& file_path, int64_t reply_to) {
+        return std::async(std::launch::async, [this, chat_id, file_path, reply_to]() {
+            return send_file_with_id(chat_id, file_path, reply_to);
+        });
+    }
+
+    std::future<bool> download_file_by_message_async(int64_t chat_id, int64_t msg_id, FileProgressCallback cb) {
+        return std::async(std::launch::async, [this, chat_id, msg_id, cb = std::move(cb)]() mutable {
+            return download_file_by_message(chat_id, msg_id, std::move(cb));
+        });
     }
 
     std::vector<MessageInfo> get_chat_history(int64_t chat_id, int64_t from_msg_id, int limit) const {
@@ -1414,11 +1435,17 @@ bool TelegramClient::download_file(int32_t file_id, FileProgressCallback cb) con
 bool TelegramClient::download_file_by_message(int64_t chat_id, int64_t msg_id, FileProgressCallback cb) const {
     return impl_->download_file_by_message(chat_id, msg_id, std::move(cb));
 }
+std::future<bool> TelegramClient::download_file_by_message_async(int64_t chat_id, int64_t msg_id, FileProgressCallback cb) const {
+    return const_cast<Impl*>(impl_.get())->download_file_by_message_async(chat_id, msg_id, std::move(cb));
+}
 std::optional<FileInfo> TelegramClient::get_file_info(int32_t file_id) const {
     return impl_->get_file_info(file_id);
 }
 TelegramClient::FileSendResult TelegramClient::send_file_with_id(int64_t chat_id, const std::string& path, int64_t reply_to) {
     return impl_->send_file_with_id(chat_id, path, reply_to);
+}
+std::future<TelegramClient::FileSendResult> TelegramClient::send_file_with_id_async(int64_t chat_id, const std::string& path, int64_t reply_to) {
+    return impl_->send_file_with_id_async(chat_id, path, reply_to);
 }
 
 std::string TelegramClient::get_my_username() const { return impl_->get_my_username(); }
