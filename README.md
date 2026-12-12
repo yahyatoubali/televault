@@ -18,7 +18,7 @@
 
 <p align="center">
   <strong>Encrypt → Chunk → Upload directly to your private Telegram channel.</strong><br>
-  <strong>Zero servers. Zero cloud subscriptions. Zero trust required.</strong>
+  <strong>Zero servers. Zero cloud subscriptions. Your keys stay yours.</strong>
 </p>
 
 <p align="center">
@@ -44,12 +44,12 @@
 | **Cost** | 100% Free (your Telegram account) | $5 - $30 / month |
 | **Storage Limit** | Unlimited | 15 GB - 2 TB |
 | **Encryption** | Client-side AES-256-GCM | Server-side or unencrypted |
-| **Trust Model** | Zero-trust (you hold keys & salts) | Trust the provider |
+| **Trust Model** | You hold the password and keys; Telegram stores ciphertext plus readable metadata (names, sizes, hashes) — see Security Model | Trust the provider |
 | **File Chunking** | Multi-threaded Blake3-verified streams | Black-box uploads |
 | **Throughput** | Native C++23 / TDLib MTProto engine | Browser / Python wrappers |
 | **Snapshot Backups** | Isolated GFS retention engine | Expensive snapshot add-ons |
 
-TeleVault turns a **private Telegram channel** into an encrypted, unlimited cloud storage drive. No local database is needed — everything lives as pinned index messages and reply chains in the channel. Plaintext data and passwords never leave your machine.
+TeleVault turns a **private Telegram channel** into an encrypted, unlimited cloud storage drive. No local database is needed — everything lives as pinned index messages and reply chains in the channel. File contents are encrypted on your machine before upload: each chunk is compressed with Zstandard, then encrypted with AES-256-GCM (OpenSSL) using a key derived from your vault password with Scrypt (N=131072, r=8, p=1) and a fresh random salt per chunk. Your password and your encryption keys never leave your machine, and Telegram never receives your file contents in plaintext. What Telegram — and anyone who can read your storage channel — *can* see is the vault's metadata: file names, sizes, timestamps, snapshot file paths, and the Blake3 hashes of both the ciphertext and the original plaintext, all stored as readable JSON in the channel's index and metadata messages. A channel reader can therefore list what you store and confirm whether a specific known file is in your vault, but cannot read any file's contents. Keeping your storage channel private is part of the security model, not an optional extra.
 
 ---
 
@@ -122,6 +122,8 @@ brew install cmake boost openssl@3 zstd pkg-config
 
 ### Compile & Test
 
+> **Note:** the default configure builds a **stub binary without Telegram support**. For a real build, add `-DTV_BUILD_TDLIB=ON` to the configure command. Building requires **GCC 14 / Clang 18 or newer** (the C++23 `<print>` floor).
+
 ```bash
 # Configure release build
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DTV_BUILD_TESTS=ON
@@ -129,7 +131,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DTV_BUILD_TESTS=ON
 # Build native binary
 cmake --build build -j$(nproc)
 
-# Run full test suite (8 GTest suites)
+# Run the test suite
 ctest --test-dir build --output-on-failure
 
 # Install to local prefix
@@ -196,7 +198,7 @@ televault-gui
 - **Vault Explorer**: Interactive file browsing, real-time search, and category filters (Media, Documents, Archives, Code).
 - **Drag & Drop Uploads**: Drag any file or directory directly onto the window to automatically encrypt and upload to your vault.
 - **Transfer Queue**: Real-time progress monitoring with bytes transferred, transfer speeds, and cancellation controls.
-- **Cryptographic Details**: Inspect Blake3 checksums, Argon2id KDF parameters, chunk offsets, and compression ratios.
+- **Cryptographic Details**: Inspect Blake3 checksums, Scrypt KDF parameters, chunk offsets, and compression ratios.
 - **Encrypted Trash Bin**: Recover deleted files or permanently purge them.
 - **Desktop Integration**: Installs `.desktop` launcher and high-resolution scalable icon into system app menus.
 
@@ -258,7 +260,7 @@ Press `Ctrl+C` at any time to shut down the watcher cleanly with zero orphan loc
 Original Plaintext File
      │
      ▼
-Multi-Threaded Chunker (100 MB default; 32 MB low-resource)
+Multi-Threaded Chunker (push uses 256 MB chunks; 32 MB in low-resource mode; the standalone chunker utility defaults to 20 MB)
      │
      ▼
 Blake3 Plaintext Integrity Hash (original_hash)
@@ -268,7 +270,7 @@ Zstandard Compression (level 3) -- auto-skips incompressible binaries
      │
      ▼
 OpenSSL 3 AES-256-GCM Encryption
-  ├── Argon2id / PBKDF2 with dual-salt fallback
+  ├── Key Derivation: Scrypt (N=2^17, r=8, p=1) from the vault password, fresh random 16-byte salt per chunk
   ├── Random 12-byte Nonce per chunk
   └── 16-byte Authentication Tag
      │
