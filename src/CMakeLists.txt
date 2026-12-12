@@ -106,6 +106,7 @@ if(TV_BUILD_TDLIB)
         webdav/stream_server.cpp
     )
     list(APPEND APP_HEADERS
+        telegram/transport.hpp
         telegram/client.hpp
         telegram/auth.hpp
         telegram/session.hpp

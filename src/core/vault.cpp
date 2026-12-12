@@ -31,7 +31,7 @@ namespace tv {
 // ── Implementation ────────────────────────────────────────────────────
 class TeleVault::Impl {
 public:
-    TelegramClient& tg;
+    ITelegramTransport& tg;
     std::unique_ptr<IndexManager> index_mgr;
     int64_t channel_id_{};
     bool low_resource_{};
@@ -63,7 +63,7 @@ public:
         return true;
     }
 
-    explicit Impl(TelegramClient& tg_client) : tg(tg_client) {}
+    explicit Impl(ITelegramTransport& tg_client) : tg(tg_client) {}
 
     std::vector<int64_t> shard_channel_ids_;
     void set_shards(std::vector<int64_t> ids) {
@@ -1343,7 +1343,7 @@ public:
 };
 
 // ── Public API ────────────────────────────────────────────────────────
-TeleVault::TeleVault(TelegramClient& tg) : impl_(std::make_unique<Impl>(tg)) {}
+TeleVault::TeleVault(ITelegramTransport& tg) : impl_(std::make_unique<Impl>(tg)) {}
 TeleVault::~TeleVault() = default;
 
 bool TeleVault::initialize(int64_t channel_id, bool low_resource) {

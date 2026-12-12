@@ -91,7 +91,7 @@ void AppContext::shutdown() {}
 
 // ── TeleVault stubs ───────────────────────────────────────────────────
 
-TeleVault::TeleVault(TelegramClient&) : impl_(std::make_unique<Impl>()) {}
+TeleVault::TeleVault(ITelegramTransport&) : impl_(std::make_unique<Impl>()) {}
 TeleVault::~TeleVault() = default;
 bool TeleVault::initialize(int64_t, bool) { return false; }
 bool TeleVault::push(const std::string&, const VaultOptions&, ProgressCallback) { return false; }
@@ -118,7 +118,7 @@ bool TeleVault::sync(bool) { return false; }
 
 // ── BackupEngine stubs (no Telegram backend when TDLIB off) ────────────
 
-BackupEngine::BackupEngine(TeleVault&, TelegramClient&) : impl_(std::make_unique<Impl>()) {}
+BackupEngine::BackupEngine(TeleVault&, ITelegramTransport&) : impl_(std::make_unique<Impl>()) {}
 BackupEngine::~BackupEngine() = default;
 bool BackupEngine::create_snapshot(const std::string&, const std::vector<std::string>&, const std::string&, bool, ProgressCallback) { return false; }
 bool BackupEngine::restore_snapshot(const std::string&, const std::string&, const std::string&, ProgressCallback) { return false; }

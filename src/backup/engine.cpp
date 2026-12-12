@@ -14,9 +14,9 @@ namespace tv {
 class BackupEngine::Impl {
 public:
     TeleVault& vault;
-    TelegramClient& tg;
+    ITelegramTransport& tg;
 
-    Impl(TeleVault& v, TelegramClient& c) : vault(v), tg(c) {}
+    Impl(TeleVault& v, ITelegramTransport& c) : vault(v), tg(c) {}
 
     int64_t get_channel_id() const {
         return ConfigManager::instance().get().channel_id;
@@ -349,7 +349,7 @@ public:
 };
 
 // ── Public API ────────────────────────────────────────────────────────
-BackupEngine::BackupEngine(TeleVault& vault, TelegramClient& tg)
+BackupEngine::BackupEngine(TeleVault& vault, ITelegramTransport& tg)
     : impl_(std::make_unique<Impl>(vault, tg)) {}
 BackupEngine::~BackupEngine() = default;
 

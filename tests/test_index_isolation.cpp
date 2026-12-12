@@ -1,0 +1,437 @@
+// test_index_isolation — the §2 index-isolation invariant suite
+// (QA test-plan §5; deliverable of F-13a, running on the FakeTransport).
+//
+// Invariant: the pinned message is exclusively the primary VaultIndex;
+// snapshots live in a separate tree tracked by snapshot_index_msg_id; no
+// snapshot operation may overwrite, edit, re-pin, or be mistaken for the
+// vault index — and symmetrically for vault operations.
+//
+// Gate composition (QA §5.5 as amended): ISO-01…06, ISO-08, ISO-09, ISO-10.
+// The Iso07* cases are the adversarial dual-shape CHARACTERISATION: they run
+// outside the gate composition (ctest --gtest_filter=-*Iso07*) until F-21
+// lands; the vault-direction case asserts today's defective adoption, the
+// snapshot-direction case asserts today's strict rejection. F-21's PR
+// inverts the vault-direction assertions and moves both into the gate.
+
+#include "fake_transport.hpp"
+
+#include "backup/engine.hpp"
+#include "core/index.hpp"
+#include "core/vault.hpp"
+#include "models/file_metadata.hpp"
+#include "models/snapshot.hpp"
+#include "models/vault_index.hpp"
+#include "util/config.hpp"
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
+
+namespace fs = std::filesystem;
+using namespace tv;
+using tv::test::FakeTransport;
+
+static constexpr int64_t CHAT = -1001234567890LL;
+static constexpr int64_t VAULT_MSG = 100;
+static constexpr int64_t SNAP_MSG = 300;
+
+// ── Config isolation: point XDG at a scratch root before ConfigManager's
+// singleton is first constructed (it resolves its paths once, at startup).
+struct IsoEnvironment : ::testing::Environment {
+    fs::path root;
+    void SetUp() override {
+        root = fs::temp_directory_path() / "televault_iso_env";
+        fs::remove_all(root);
+        fs::create_directories(root / "config");
+        fs::create_directories(root / "data");
+        setenv("XDG_CONFIG_HOME", (root / "config").c_str(), 1);
+        setenv("XDG_DATA_HOME", (root / "data").c_str(), 1);
+        setenv("HOME", root.c_str(), 1);
+    }
+};
+static bool iso_env_registered = [] {
+    ::testing::AddGlobalTestEnvironment(new IsoEnvironment);
+    return true;
+}();
+
+class IndexIsolation : public ::testing::Test {
+protected:
+    fs::path dir;
+    std::unique_ptr<FakeTransport> fake;
+    std::string vault_bytes; // msg 100's exact seeded text
+    std::string snap_bytes;  // msg 300's exact seeded text
+
+    static std::string dump_vault_index() {
+        VaultIndex idx;
+        idx.version = 1;
+        idx.files = {{"fileA", 201}, {"fileB", 202}};
+        return nlohmann::json(idx).dump();
+    }
+    static std::string dump_snapshot_index() {
+        SnapshotIndex idx;
+        idx.version = 2;
+        idx.snapshots = {{"snap1", 301}};
+        return nlohmann::json(idx).dump();
+    }
+    static std::string dump_metadata(const std::string& id, const std::string& name) {
+        FileMetadata m;
+        m.id = id;
+        m.name = name;
+        m.size = 5;
+        m.hash = "hash-" + id;
+        return nlohmann::json(m).dump();
+    }
+    static std::string dump_snapshot() {
+        Snapshot s;
+        s.id = "snap1";
+        s.name = "snap-one";
+        return nlohmann::json(s).dump();
+    }
+
+    void seed_fixture() {
+        fake->seed_message(VAULT_MSG, dump_vault_index());
+        fake->seed_message(201, dump_metadata("fileA", "a.txt"));
+        fake->seed_message(202, dump_metadata("fileB", "b.txt"));
+        fake->seed_message(SNAP_MSG, dump_snapshot_index());
+        fake->seed_message(301, dump_snapshot());
+        fake->seed_pinned(VAULT_MSG);
+        vault_bytes = fake->find(VAULT_MSG)->text;
+        snap_bytes = fake->find(SNAP_MSG)->text;
+
+        Config cfg;
+        cfg.channel_id = CHAT;
+        cfg.index_msg_id = VAULT_MSG;
+        cfg.snapshot_index_msg_id = SNAP_MSG;
+        ConfigManager::instance().set(cfg);
+        ConfigManager::instance().save();
+    }
+
+    void SetUp() override {
+        dir = fs::temp_directory_path() /
+              ("tv_iso_" + std::to_string(::getpid()) + "_" +
+               ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        fs::create_directories(dir);
+        fake = std::make_unique<FakeTransport>(dir / "files");
+        seed_fixture();
+    }
+    void TearDown() override { fs::remove_all(dir); }
+
+    // ── Shared assertions ───────────────────────────────────────────────
+    void expect_vault_index_untouched() const {
+        auto* m = fake->find(VAULT_MSG);
+        ASSERT_NE(m, nullptr);
+        EXPECT_EQ(m->text, vault_bytes) << "vault index message bytes changed";
+        EXPECT_EQ(fake->pinned_id, VAULT_MSG);
+        for (const auto& c : fake->calls) {
+            EXPECT_FALSE(c.op == "edit_message" && c.msg_id == VAULT_MSG)
+                << "an edit targeted the vault index";
+            EXPECT_NE(c.op, "pin_message") << "a pin call was made";
+        }
+        EXPECT_EQ(ConfigManager::instance().get().index_msg_id, VAULT_MSG);
+    }
+    void expect_snapshot_index_untouched() const {
+        auto* m = fake->find(SNAP_MSG);
+        ASSERT_NE(m, nullptr);
+        EXPECT_EQ(m->text, snap_bytes) << "snapshot index message bytes changed";
+        EXPECT_EQ(ConfigManager::instance().get().snapshot_index_msg_id, SNAP_MSG);
+        for (const auto& c : fake->calls) {
+            EXPECT_FALSE(c.msg_id == SNAP_MSG && c.op != "get_message" &&
+                         c.op != "get_chat_history")
+                << "call " << c.op << " targeted the snapshot index";
+        }
+    }
+    std::string write_source_file(const std::string& name, const std::string& content) {
+        auto src = dir / "src";
+        fs::create_directories(src);
+        auto p = src / name;
+        std::ofstream(p, std::ios::binary) << content;
+        return p.string();
+    }
+    static bool log_has_op_on(const FakeTransport& f, const char* op, int64_t msg_id) {
+        for (const auto& c : f.calls)
+            if (c.op == op && c.msg_id == msg_id) return true;
+        return false;
+    }
+};
+
+// ── ISO-01: backup create does not touch the vault index ────────────────
+// The create runs incrementally over a file already in the vault, so the
+// snapshot machinery is exercised end-to-end (list, reference, snapshot
+// message, snapshot-index save) with no vault push in the path — a push
+// legitimately rewrites the vault index through the vault's own save path
+// and is not a snapshot operation. (Interpretation recorded for QA in the
+// F-13a evidence pack.)
+TEST_F(IndexIsolation, Iso01BackupCreateDoesNotTouchVaultIndex) {
+    TeleVault vault(*fake);
+    ASSERT_TRUE(vault.initialize(CHAT, false));
+    BackupEngine engine(vault, *fake);
+    auto src = write_source_file("a.txt", "hello");
+    fake->clear_log();
+    ASSERT_TRUE(engine.create_snapshot("iso1", {src}, "pw", /*incremental=*/true));
+    expect_vault_index_untouched();
+    // Anti-vacuity: the snapshot side really did work.
+    auto snaps = engine.list_snapshots();
+    EXPECT_EQ(snaps.size(), 2u); // snap1 + the new one
+}
+
+// ── ISO-02: backup list/restore/delete/prune do not touch it ────────────
+TEST_F(IndexIsolation, Iso02ListDoesNotTouchVaultIndex) {
+    TeleVault vault(*fake);
+    BackupEngine engine(vault, *fake);
+    fake->clear_log();
+    auto snaps = engine.list_snapshots();
+    ASSERT_EQ(snaps.size(), 1u);
+    EXPECT_EQ(snaps[0].id, "snap1");
+    expect_vault_index_untouched();
+}
+
+TEST_F(IndexIsolation, Iso02RestoreDoesNotTouchVaultIndex) {
+    TeleVault vault(*fake);
+    BackupEngine engine(vault, *fake);
+    fake->clear_log();
+    auto out = (dir / "restore_out").string();
+    EXPECT_TRUE(engine.restore_snapshot("snap1", out, "pw"));
+    expect_vault_index_untouched();
+}
+
+TEST_F(IndexIsolation, Iso02DeleteDoesNotTouchVaultIndex) {
+    TeleVault vault(*fake);
+    BackupEngine engine(vault, *fake);
+    fake->clear_log();
+    ASSERT_TRUE(engine.delete_snapshot("snap1"));
+    expect_vault_index_untouched();
+    // The snapshot index itself changed as the op defines: snap1 is gone.
+    EXPECT_TRUE(engine.list_snapshots().empty());
+    EXPECT_EQ(fake->find(301), nullptr);
+}
+
+TEST_F(IndexIsolation, Iso02PruneDoesNotTouchVaultIndex) {
+    TeleVault vault(*fake);
+    BackupEngine engine(vault, *fake);
+    RetentionPolicy keep_everything;
+    keep_everything.daily = 36500;
+    keep_everything.weekly = 5200;
+    keep_everything.monthly = 1200;
+    fake->clear_log();
+    ASSERT_TRUE(engine.prune_snapshots(keep_everything));
+    expect_vault_index_untouched();
+    EXPECT_EQ(engine.list_snapshots().size(), 1u);
+}
+
+// ── ISO-03: vault save does not touch the snapshot index ────────────────
+TEST_F(IndexIsolation, Iso03VaultSaveDoesNotTouchSnapshotIndex) {
+    IndexManager mgr(*fake);
+    ASSERT_TRUE(mgr.load(CHAT));
+    mgr.add_file("fileC", 999);
+    fake->clear_log();
+    ASSERT_TRUE(mgr.save(CHAT));
+    expect_snapshot_index_untouched();
+    // Anti-vacuity: the vault edit DID land on msg 100.
+    auto j = nlohmann::json::parse(fake->find(VAULT_MSG)->text);
+    EXPECT_TRUE(j["files"].contains("fileC"));
+}
+
+// ── ISO-04: vault load ignores the snapshot index ───────────────────────
+TEST_F(IndexIsolation, Iso04VaultLoadIgnoresSnapshotIndex) {
+    IndexManager mgr(*fake);
+    ASSERT_TRUE(mgr.load(CHAT));
+    const auto& files = mgr.index().files;
+    ASSERT_EQ(files.size(), 2u);
+    EXPECT_EQ(files.at("fileA"), 201);
+    EXPECT_EQ(files.at("fileB"), 202);
+    EXPECT_EQ(mgr.index_message_id(), VAULT_MSG);
+}
+
+// ── ISO-05: snapshot load ignores the vault index ───────────────────────
+TEST_F(IndexIsolation, Iso05SnapshotLoadIgnoresVaultIndex) {
+    // Zero the config pointer: discovery must find msg 300 by its exact
+    // type and must never adopt the vault index (msg 100).
+    auto cfg = ConfigManager::instance().get();
+    cfg.snapshot_index_msg_id = 0;
+    ConfigManager::instance().set(cfg);
+    ConfigManager::instance().save();
+
+    TeleVault vault(*fake);
+    BackupEngine engine(vault, *fake);
+    auto snaps = engine.list_snapshots();
+    ASSERT_EQ(snaps.size(), 1u);
+    EXPECT_EQ(snaps[0].id, "snap1");
+    // Discovery wrote back the SNAPSHOT index's id, not the vault's.
+    EXPECT_EQ(ConfigManager::instance().get().snapshot_index_msg_id, SNAP_MSG);
+}
+
+// ── ISO-06: discovery with a missing config pointer (vault side) ───────
+TEST_F(IndexIsolation, Iso06DiscoveryWithMissingConfigPointer) {
+    auto cfg = ConfigManager::instance().get();
+    cfg.index_msg_id = 0;
+    ConfigManager::instance().set(cfg);
+    ConfigManager::instance().save();
+    fake->pinned_id = 0; // pinned message removed
+
+    IndexManager mgr(*fake);
+    ASSERT_TRUE(mgr.load(CHAT));
+    // The recovery scan finds the vault index in history — never msg 300.
+    EXPECT_EQ(mgr.index_message_id(), VAULT_MSG);
+    const auto& files = mgr.index().files;
+    EXPECT_EQ(files.size(), 2u);
+    EXPECT_TRUE(files.contains("fileA"));
+    EXPECT_TRUE(files.contains("fileB"));
+}
+
+// ── ISO-07 (CHARACTERISATION — outside the gate composition until F-21) ──
+// Vault direction: today's deserialize/sync predicate accepts a message on
+// files+version shape without disqualifying an explicit snapshot_index
+// type. This case asserts the DEFECT as it stands on the base; F-21
+// inverts it.
+TEST_F(IndexIsolation, Iso07VaultDirectionDualShapeAdoptedCharacterisation) {
+    fake->seed_message(400, R"({"type":"snapshot_index","version":2,"files":{"evil":999},"snapshots":{"snap1":301}})");
+    auto cfg = ConfigManager::instance().get();
+    cfg.index_msg_id = 0;
+    ConfigManager::instance().set(cfg);
+    ConfigManager::instance().save();
+    fake->pinned_id = 0;
+
+    IndexManager mgr(*fake);
+    ASSERT_TRUE(mgr.load(CHAT));
+    // DEFECT (pre-F-21): the dual-shape message is adopted as vault index.
+    EXPECT_TRUE(mgr.index().files.contains("evil"))
+        << "characterisation: dual-shape adoption no longer reproduces — "
+           "if F-21 has landed, this case belongs in the gate with inverted "
+           "assertions";
+    EXPECT_EQ(mgr.index_message_id(), 400);
+}
+
+// Snapshot direction: BackupEngine::load_index accepts only the exact
+// type "snapshot_index", so the symmetric craft is already rejected.
+// Expected to PASS before and after F-21.
+TEST_F(IndexIsolation, Iso07SnapshotDirectionDualShapeRejected) {
+    fake->seed_message(401, R"({"type":"vault_index","snapshots":{"evilSnap":999}})");
+    auto cfg = ConfigManager::instance().get();
+    cfg.snapshot_index_msg_id = 0;
+    ConfigManager::instance().set(cfg);
+    ConfigManager::instance().save();
+
+    TeleVault vault(*fake);
+    BackupEngine engine(vault, *fake);
+    auto snaps = engine.list_snapshots();
+    ASSERT_EQ(snaps.size(), 1u);
+    EXPECT_EQ(snaps[0].id, "snap1");
+    EXPECT_EQ(ConfigManager::instance().get().snapshot_index_msg_id, SNAP_MSG);
+}
+
+// ── ISO-08: history-window pressure ─────────────────────────────────────
+// 60 filler messages after both indexes push the snapshot index outside
+// the last-50 scan window; both sides still resolve their own index via
+// their pointers, and neither adopts the other's messages.
+TEST_F(IndexIsolation, Iso08HistoryWindowPressure) {
+    for (int i = 0; i < 60; ++i) {
+        fake->seed_message(1000 + i, "filler message " + std::to_string(i));
+    }
+    IndexManager mgr(*fake);
+    ASSERT_TRUE(mgr.load(CHAT));
+    EXPECT_EQ(mgr.index_message_id(), VAULT_MSG);
+    EXPECT_TRUE(mgr.index().files.contains("fileA"));
+    EXPECT_TRUE(mgr.index().files.contains("fileB"));
+
+    TeleVault vault(*fake);
+    BackupEngine engine(vault, *fake);
+    auto snaps = engine.list_snapshots();
+    ASSERT_EQ(snaps.size(), 1u);
+    EXPECT_EQ(snaps[0].id, "snap1");
+}
+
+// ── ISO-09: interleaved operations ──────────────────────────────────────
+TEST_F(IndexIsolation, Iso09InterleavedOperations) {
+    TeleVault vault(*fake);
+    ASSERT_TRUE(vault.initialize(CHAT, false));
+    BackupEngine engine(vault, *fake);
+    auto src = write_source_file("a.txt", "hello");
+
+    // 1. backup create (incremental, as ISO-01)
+    fake->clear_log();
+    ASSERT_TRUE(engine.create_snapshot("iso9", {src}, "pw", /*incremental=*/true));
+    expect_vault_index_untouched();
+    std::string snap_after_create = fake->find(SNAP_MSG)->text;
+    std::string created_id;
+    for (auto& s : engine.list_snapshots())
+        if (s.id != "snap1") created_id = s.id;
+    ASSERT_FALSE(created_id.empty());
+
+    // 2. vault add_file + save
+    {
+        IndexManager mgr(*fake);
+        ASSERT_TRUE(mgr.load(CHAT));
+        mgr.add_file("fileC", 999);
+        ASSERT_TRUE(mgr.save(CHAT));
+    }
+    EXPECT_EQ(fake->find(SNAP_MSG)->text, snap_after_create);
+    EXPECT_TRUE(nlohmann::json::parse(fake->find(VAULT_MSG)->text)["files"].contains("fileC"));
+
+    // 3. backup prune (keep everything)
+    RetentionPolicy keep_everything;
+    keep_everything.daily = 36500;
+    keep_everything.weekly = 5200;
+    keep_everything.monthly = 1200;
+    std::string vault_after_save = fake->find(VAULT_MSG)->text;
+    ASSERT_TRUE(engine.prune_snapshots(keep_everything));
+    EXPECT_EQ(fake->find(VAULT_MSG)->text, vault_after_save);
+    EXPECT_EQ(fake->find(SNAP_MSG)->text, snap_after_create);
+
+    // 4. vault remove_file + save
+    {
+        IndexManager mgr(*fake);
+        ASSERT_TRUE(mgr.load(CHAT));
+        mgr.remove_file("fileC");
+        ASSERT_TRUE(mgr.save(CHAT));
+    }
+    auto files_now = nlohmann::json::parse(fake->find(VAULT_MSG)->text)["files"];
+    EXPECT_EQ(files_now.size(), 2u);
+    EXPECT_TRUE(files_now.contains("fileA"));
+    EXPECT_TRUE(files_now.contains("fileB"));
+    EXPECT_EQ(fake->find(SNAP_MSG)->text, snap_after_create);
+
+    // 5. backup delete of the created snapshot
+    ASSERT_TRUE(engine.delete_snapshot(created_id));
+    auto remaining = engine.list_snapshots();
+    ASSERT_EQ(remaining.size(), 1u);
+    EXPECT_EQ(remaining[0].id, "snap1");
+
+    // Final state: both indexes load cleanly in fresh managers.
+    IndexManager fresh_mgr(*fake);
+    ASSERT_TRUE(fresh_mgr.load(CHAT));
+    EXPECT_EQ(fresh_mgr.index().files.size(), 2u);
+}
+
+// ── ISO-10: pin discipline ──────────────────────────────────────────────
+// Across a mixed operation sequence, pin_message is called only by the
+// vault-index path and only with the vault index's id.
+TEST_F(IndexIsolation, Iso10PinDiscipline) {
+    TeleVault vault(*fake);
+    ASSERT_TRUE(vault.initialize(CHAT, false));
+    BackupEngine engine(vault, *fake);
+    auto src = write_source_file("a.txt", "hello");
+    ASSERT_TRUE(engine.create_snapshot("iso10", {src}, "pw", /*incremental=*/true));
+    std::string created_id;
+    for (auto& s : engine.list_snapshots())
+        if (s.id != "snap1") created_id = s.id;
+    ASSERT_FALSE(created_id.empty());
+    ASSERT_TRUE(engine.delete_snapshot(created_id));
+
+    // A legitimate pin: unpin, then a fresh vault load re-pins the index.
+    fake->pinned_id = 0;
+    IndexManager mgr(*fake);
+    ASSERT_TRUE(mgr.load(CHAT));
+    EXPECT_EQ(fake->pinned_id, VAULT_MSG);
+
+    int pin_calls = 0;
+    for (const auto& c : fake->calls) {
+        if (c.op == "pin_message") {
+            ++pin_calls;
+            EXPECT_EQ(c.msg_id, VAULT_MSG)
+                << "pin_message called with a non-vault-index id";
+        }
+    }
+    EXPECT_GE(pin_calls, 1) << "no pin call observed — discipline assert would be vacuous";
+}
