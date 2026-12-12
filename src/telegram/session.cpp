@@ -65,6 +65,13 @@ void SessionManager::clear() {
     config.telegram = {};
     cfg.set(config);
     cfg.save();
+    // F-5: telegram.json is loaded separately by ConfigManager::load()
+    // and would resurrect the credentials on the next start — deleting
+    // it (and a crashed save's .tmp sibling) is the point of logout.
+    // A missing file is success, not an error.
+    std::error_code ec;
+    std::filesystem::remove(cfg.config_dir() + "/telegram.json", ec);
+    std::filesystem::remove(cfg.config_dir() + "/telegram.json.tmp", ec);
     std::filesystem::remove_all(db_dir_);
 }
 
