@@ -32,6 +32,10 @@ add_test(NAME cli_whoami_unauthenticated
 add_test(NAME cli_parse_error_exit_code
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/cli/cli_harness.py parse_error_exit_code
             $<TARGET_FILE:televault>)
+# F-5's regression scenario (registered now that F-5's fix is written).
+add_test(NAME cli_logout_clears_state
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/cli/cli_harness.py logout_clears_state
+            $<TARGET_FILE:televault>)
 
 # F-13c: PTY harness driver self-test (echo round-trip + resize delivery).
 add_test(NAME pty_self_test

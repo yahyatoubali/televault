@@ -135,11 +135,64 @@ def scenario_tdlib_dir_tightened_on_start(binary, _arg):
     print(f"  note: tdlib dir tightened to 0700 (connect timed out: {timed_out})")
 
 
+def scenario_logout_clears_state(binary, _arg):
+    """F-5's regression test. Seeds a logged-in-looking local state,
+    runs logout, and asserts the credentials are actually gone —
+    telegram.json and its .tmp sibling deleted, config.json's telegram
+    block emptied, the tdlib db dir removed — then proves no
+    resurrection: a following whoami reports not-authenticated.
+    Exit code is recorded, not asserted (F-17 pins the policy)."""
+    import json
+    import subprocess
+
+    root = tempfile.mkdtemp(prefix="tv_cli_harness_")
+    cfg_dir = os.path.join(root, "config", "televault")
+    data_dir = os.path.join(root, "data", "televault")
+    os.makedirs(cfg_dir)
+    os.makedirs(os.path.join(data_dir, "tdlib"))
+    with open(os.path.join(cfg_dir, "config.json"), "w") as f:
+        json.dump({"telegram": {"api_id": 12345, "api_hash": "sentinel-hash",
+                                "phone": "+10000000000"}}, f)
+    with open(os.path.join(cfg_dir, "telegram.json"), "w") as f:
+        json.dump({"api_id": 12345, "api_hash": "sentinel-hash"}, f)
+    with open(os.path.join(cfg_dir, "telegram.json.tmp"), "w") as f:
+        f.write("{}")
+    with open(os.path.join(data_dir, "tdlib", "dummy"), "w") as f:
+        f.write("x")
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": root,
+        "XDG_CONFIG_HOME": os.path.join(root, "config"),
+        "XDG_DATA_HOME": os.path.join(root, "data"),
+        "TERM": "dumb",
+    }
+    proc = subprocess.run([binary, "logout"], capture_output=True, text=True,
+                          env=env, timeout=TIMEOUT_S)
+    print(f"  note: logout exit code observed: {proc.returncode} (F-17 will pin it)")
+    check(not os.path.exists(os.path.join(cfg_dir, "telegram.json")),
+          "telegram.json survived logout")
+    check(not os.path.exists(os.path.join(cfg_dir, "telegram.json.tmp")),
+          "telegram.json.tmp survived logout")
+    check(not os.path.exists(os.path.join(data_dir, "tdlib")),
+          "tdlib db dir survived logout")
+    with open(os.path.join(cfg_dir, "config.json")) as f:
+        saved = json.load(f)
+    tg = saved.get("telegram", {})
+    check(not tg.get("api_hash"), f"api_hash still in config.json: {tg!r}")
+    check(not tg.get("api_id"), f"api_id still in config.json: {tg!r}")
+    proc2 = subprocess.run([binary, "whoami"], capture_output=True, text=True,
+                           env=env, timeout=TIMEOUT_S)
+    check("Not authenticated" in proc2.stdout + proc2.stderr,
+          f"whoami after logout does not report not-authenticated: "
+          f"{proc2.stdout.strip()!r} {proc2.stderr.strip()!r}")
+
+
 SCENARIOS = {
     "version_matches": scenario_version_matches,
     "whoami_unauthenticated": scenario_whoami_unauthenticated,
     "parse_error_exit_code": scenario_parse_error_exit_code,
     "tdlib_dir_tightened_on_start": scenario_tdlib_dir_tightened_on_start,
+    "logout_clears_state": scenario_logout_clears_state,
 }
 
 
