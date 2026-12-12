@@ -423,16 +423,27 @@ public:
 
         Elements rows;
 
+        // F-22a: at narrow widths the fixed columns (~59 chars) used to
+        // crush the flex Name column to zero. Name now has a floor, and
+        // below width 70 the Modified column yields and the security tag
+        // shortens. box_ holds the previous frame's width; 0 (first
+        // frame) renders the full set.
+        int table_width = box_.x_max - box_.x_min;
+        bool compact_cols = (table_width > 0 && table_width < 70);
+
         // Table Header
-        rows.push_back(hbox({
+        Elements header = {
             text("   ") | bold,
-            text("Name") | bold | color(Color::Cyan) | flex,
+            text("Name") | bold | color(Color::Cyan) | flex | size(WIDTH, GREATER_THAN, 16),
             text("Size      ") | bold | color(Color::Cyan),
             text("Chunks  ") | bold | color(Color::Cyan),
             text("Security      ") | bold | color(Color::Cyan),
             text("Version ") | bold | color(Color::Cyan),
-            text("Modified           ") | bold | color(Color::Cyan),
-        }) | bgcolor(Color::RGB(24, 30, 42)));
+        };
+        if (!compact_cols) {
+            header.push_back(text("Modified           ") | bold | color(Color::Cyan));
+        }
+        rows.push_back(hbox(std::move(header)) | bgcolor(Color::RGB(24, 30, 42)));
         rows.push_back(separator());
 
         if (filtered_indices_.empty()) {
@@ -459,14 +470,16 @@ public:
                 bool is_selected = (i == selected_index_);
 
                 std::string icon = get_file_icon(file.name);
-                std::string enc_tag = file.encrypted ? "✓ AES-256" : "○ Plain  ";
+                std::string enc_tag = file.encrypted
+                    ? (compact_cols ? "✓ AES" : "✓ AES-256")
+                    : (compact_cols ? "○" : "○ Plain  ");
                 auto enc_color = file.encrypted ? Color::Green : Color::GrayLight;
 
                 std::string ver_str = std::format("v{}", file.version > 0 ? file.version : 1);
 
-                auto row_content = hbox({
+                Elements row_elems = {
                     text(is_selected ? " ▶ " : "   ") | color(Color::Cyan) | bold,
-                    text(icon + file.name) | flex,
+                    text(icon + file.name) | flex | size(WIDTH, GREATER_THAN, 16),
                     text(std::format("{:>9}", format_file_size(file.size))),
                     text("  "),
                     text(std::format("{:>6}", file.chunk_count)),
@@ -475,9 +488,12 @@ public:
                     text("  "),
                     text(std::format("{:<7}", ver_str)) | color(Color::Yellow),
                     text(" "),
-                    text(format_time_point(file.created_at)),
-                    text(" "),
-                });
+                };
+                if (!compact_cols) {
+                    row_elems.push_back(text(format_time_point(file.created_at)));
+                    row_elems.push_back(text(" "));
+                }
+                auto row_content = hbox(std::move(row_elems));
 
                 if (is_selected) {
                     if (Focused()) {
@@ -839,12 +855,17 @@ public:
             if (!upload_state_.running) modal_mode_ = ModalNone;
         });
 
+        // F-22: the button row is a named component built ONCE. The modal
+        // Renderer renders THIS row; building a fresh Container::Horizontal
+        // in the Render lambda would re-parent the buttons out of the
+        // event tree (D-PTY-1 — dead buttons).
+        auto upload_btn_row = Container::Horizontal({btn_upload_exec, btn_upload_cancel});
         auto upload_container = Container::Vertical({
             upload_input_path,
             upload_input_pwd,
             upload_cb_encrypt,
             upload_cb_compress,
-            Container::Horizontal({btn_upload_exec, btn_upload_cancel})
+            upload_btn_row
         });
 
         auto download_input_dest = Input(&download_dest, "/path/to/downloaded/file");
@@ -911,10 +932,11 @@ public:
             if (!download_state_.running) modal_mode_ = ModalNone;
         });
 
+        auto download_btn_row = Container::Horizontal({btn_download_exec, btn_download_cancel});
         auto download_container = Container::Vertical({
             download_input_dest,
             download_input_pwd,
-            Container::Horizontal({btn_download_exec, btn_download_cancel})
+            download_btn_row
         });
 
         auto btn_delete_confirm = Button("Confirm", [&] {
@@ -1051,12 +1073,14 @@ public:
             screen.Exit();
         });
 
+        auto auth_btn_row_main = Container::Horizontal({btn_auth_qr, btn_auth_submit});
+        auto auth_btn_row_alt = Container::Horizontal({btn_auth_demo, btn_auth_exit});
         auto auth_container = Container::Vertical({
             auth_input_phone,
             auth_input_code,
             auth_input_pwd,
-            Container::Horizontal({btn_auth_qr, btn_auth_submit}),
-            Container::Horizontal({btn_auth_demo, btn_auth_exit})
+            auth_btn_row_main,
+            auth_btn_row_alt
         });
 
         // ── Action Handlers ──────────────────────────────────────────────────
@@ -1422,7 +1446,7 @@ public:
                     text(status) | color(Color::Yellow),
                     progress_gauge
                 }) : text(status) | color(status.starts_with("Error") ? Color::Red : Color::Green),
-                Container::Horizontal({btn_upload_exec, btn_upload_cancel})->Render()
+                upload_btn_row->Render()
             }) | borderRounded | size(WIDTH, GREATER_THAN, 55) | bgcolor(Color::RGB(20, 24, 32));
         });
 
@@ -1446,7 +1470,7 @@ public:
                     text(status) | color(Color::Yellow),
                     progress_gauge
                 }) : text(status) | color(status.starts_with("Error") ? Color::Red : Color::Green),
-                Container::Horizontal({btn_download_exec, btn_download_cancel})->Render()
+                download_btn_row->Render()
             }) | borderRounded | size(WIDTH, GREATER_THAN, 55) | bgcolor(Color::RGB(20, 24, 32));
         });
 
@@ -1459,7 +1483,7 @@ public:
                 separator(),
                 text(prompt) | color(Color::White),
                 separator(),
-                Container::Horizontal({btn_delete_confirm, btn_delete_cancel})->Render()
+                delete_container->Render()
             }) | borderRounded | size(WIDTH, GREATER_THAN, 50) | bgcolor(Color::RGB(32, 16, 16));
         });
 
@@ -1566,24 +1590,27 @@ public:
                 text("2FA Cloud Password (optional):"),
                 auth_input_pwd->Render() | borderLight,
                 separator(),
-                Container::Horizontal({btn_auth_qr, btn_auth_submit})->Render(),
+                auth_btn_row_main->Render(),
                 separator(),
                 text(auth_status) | color(auth_in_progress ? Color::Yellow : Color::GrayLight),
                 separator(),
-                Container::Horizontal({btn_auth_demo, btn_auth_exit})->Render()
+                auth_btn_row_alt->Render()
             }) | borderRounded | size(WIDTH, GREATER_THAN, 60) | bgcolor(Color::RGB(20, 24, 32));
         });
 
         // ── Main View Renderer ───────────────────────────────────────────────
         auto main_renderer = Renderer(main_layout_container, [&] {
             auto term_dim = Terminal::Size();
-            // Fallback for very small terminal sizes (e.g. 20x6)
-            if (term_dim.dimx < 40 || term_dim.dimy < 8) {
+            // Fallback for very small terminal sizes (e.g. 20x6).
+            // F-22b: the threshold is 48x12 — at 40x10 the old guard let a
+            // collapsed, zero-row layout render; the guard message is the
+            // honest small-terminal state.
+            if (term_dim.dimx < 48 || term_dim.dimy < 12) {
                 return vbox({
                     filler(),
                     text(" TeleVault TUI ") | bold | color(Color::Cyan) | center,
                     text(std::format("Terminal too small ({}x{})", term_dim.dimx, term_dim.dimy)) | color(Color::Yellow) | center,
-                    text("Resize terminal to at least 40x8") | color(Color::GrayLight) | center,
+                    text("Resize terminal to at least 48x12") | color(Color::GrayLight) | center,
                     text("[q] Quit") | color(Color::White) | center,
                     filler()
                 }) | borderRounded;

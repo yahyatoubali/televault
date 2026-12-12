@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""TeleVault TUI scenarios on the F-13c PTY driver (F-22 regression set).
+
+Each scenario launches the built binary under the PTY driver in an
+isolated HOME and asserts on a small terminal-screen model built from
+the raw stream (the raw stream is printed on failure). One ctest per
+scenario; the 5x repeat discipline applies at gate runs.
+
+    python3 scenarios_tui.py <scenario> <path-to-televault-binary>
+
+Scenarios: s01_name_column, s02_auth_buttons, s04_upload, s05_download,
+s06_trash_lifecycle, s08b_resize_during_transfer, s09_boundary_40x10,
+s11_invalid_path.
+"""
+
+import codecs
+import os
+import re
+import shlex
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pty_harness import PtySession, PtyFailure  # noqa: E402
+
+
+# ── Minimal screen model ────────────────────────────────────────────────
+class Screen:
+    """Just enough VT handling for FTXUI output: CUP, ED, EL, CR/LF and
+    printable text. Wide glyphs count as one cell — coordinates derived
+    from the model are approximate by a cell or two, which wide buttons
+    tolerate."""
+
+    def __init__(self, rows, cols):
+        self.rows, self.cols = rows, cols
+        self.grid = [[" "] * cols for _ in range(rows)]
+        self.cx = self.cy = 0
+        self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self._esc = ""
+
+    def feed(self, data: bytes):
+        text = self._esc + self._decoder.decode(data)
+        self._esc = ""
+        i = 0
+        while i < len(text):
+            ch = text[i]
+            if ch == "\x1b":
+                m = re.match(r"\x1b\[([0-9;?]*)([@-~])", text[i:])
+                if not m:  # incomplete or non-CSI: stash tail / skip pair
+                    if i + 1 >= len(text):
+                        self._esc = text[i:]
+                        return
+                    i += 2
+                    continue
+                params, final = m.group(1), m.group(2)
+                self._csi(params, final)
+                i += len(m.group(0))
+            elif ch == "\r":
+                self.cx = 0
+                i += 1
+            elif ch == "\n":
+                self.cy = min(self.rows - 1, self.cy + 1)
+                i += 1
+            elif ch == "\x08":
+                self.cx = max(0, self.cx - 1)
+                i += 1
+            elif ch >= " ":
+                if 0 <= self.cy < self.rows and 0 <= self.cx < self.cols:
+                    self.grid[self.cy][self.cx] = ch
+                self.cx += 1
+                i += 1
+            else:
+                i += 1
+
+    def _csi(self, params, final):
+        nums = [int(p) if p else 0 for p in params.lstrip("?").split(";")] if params else []
+        def n(k, default):
+            return nums[k] if len(nums) > k and nums[k] else default
+        if final in "Hf":
+            self.cy = max(0, n(0, 1) - 1)
+            self.cx = max(0, n(1, 1) - 1)
+        elif final == "A":
+            self.cy = max(0, self.cy - n(0, 1))
+        elif final == "B":
+            self.cy = min(self.rows - 1, self.cy + n(0, 1))
+        elif final == "C":
+            self.cx = min(self.cols - 1, self.cx + n(0, 1))
+        elif final == "D":
+            self.cx = max(0, self.cx - n(0, 1))
+        elif final == "J":
+            if n(0, 0) == 2:
+                self.grid = [[" "] * self.cols for _ in range(self.rows)]
+            elif n(0, 0) == 0:
+                for x in range(self.cx, self.cols):
+                    self.grid[self.cy][x] = " "
+                for y in range(self.cy + 1, self.rows):
+                    self.grid[y] = [" "] * self.cols
+        elif final == "K":
+            for x in range(self.cx, self.cols):
+                self.grid[self.cy][x] = " "
+
+    def text(self):
+        return "\n".join("".join(row).rstrip() for row in self.grid)
+
+    def find(self, needle):
+        for y, row in enumerate(self.grid):
+            line = "".join(row)
+            x = line.find(needle)
+            if x >= 0:
+                return x + len(needle) // 2, y
+        return None
+
+
+class Tui:
+    def __init__(self, binary, demo=True, rows=24, cols=80):
+        self.tmp = tempfile.mkdtemp(prefix="tv_tui_scenario_")
+        for sub in ("home", "config", "data", "work"):
+            os.makedirs(os.path.join(self.tmp, sub), exist_ok=True)
+        self.workdir = os.path.join(self.tmp, "work")
+        args = "tui --demo" if demo else "tui"
+        cmd = f"cd {shlex.quote(self.workdir)} && exec {shlex.quote(binary)} {args}"
+        env = {
+            "HOME": os.path.join(self.tmp, "home"),
+            "XDG_CONFIG_HOME": os.path.join(self.tmp, "config"),
+            "XDG_DATA_HOME": os.path.join(self.tmp, "data"),
+            "TERM": "xterm-256color",
+        }
+        self.session = PtySession(["/bin/sh", "-c", cmd], env=env, rows=rows, cols=cols, timeout=20)
+        self.screen = Screen(rows, cols)
+        self._fed = 0
+
+    def pump(self, seconds=0.25):
+        deadline = time.monotonic() + seconds
+        self.session._pump(deadline)
+        new = bytes(self.session.output[self._fed:])
+        self._fed = len(self.session.output)
+        if new:
+            self.screen.feed(new)
+
+    def expect_screen(self, needle, timeout=15):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if needle in self.screen.text():
+                return
+            self.pump(0.2)
+        raise PtyFailure(
+            f"screen never showed {needle!r}.\n--- screen ---\n{self.screen.text()}\n"
+            f"--- raw tail ---\n{bytes(self.session.output[-2000:])!r}"
+        )
+
+    def send(self, data):
+        self.session.send(data)
+
+    def click(self, needle):
+        self.pump(0.3)
+        pos = self.screen.find(needle)
+        if not pos:
+            raise PtyFailure(f"cannot click {needle!r}: not on screen.\n{self.screen.text()}")
+        x, y = pos[0] + 1, pos[1] + 1  # SGR coords are 1-based
+        self.send(f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
+
+    def quit(self):
+        self.send("q")
+        time.sleep(0.3)
+        return self.session.close()
+
+    def selected_name(self):
+        m = re.search(r"File Inspector:\s+(\S+)", self.screen.text())
+        return m.group(1) if m else None
+
+
+def check(cond, msg):
+    if not cond:
+        raise PtyFailure(msg)
+
+
+# ── Scenarios ────────────────────────────────────────────────────────────
+
+def s01_name_column(binary):
+    t = Tui(binary, rows=24, cols=80)
+    t.expect_screen("[5/5 items]")
+    check("Name" in t.screen.text(), "Name header missing at 80x24")
+    check("quarterly_finan" in t.screen.text(),
+          f"file name not visible at 80x24:\n{t.screen.text()}")
+    t.quit()
+    t2 = Tui(binary, rows=40, cols=120)
+    t2.expect_screen("[5/5 items]")
+    check("Modified" in t2.screen.text(), "Modified column missing at 120x40")
+    check("quarterly_financial_report.pdf" in t2.screen.text(),
+          "full file name not visible at 120x40")
+    t2.quit()
+
+
+def s02_auth_buttons(binary):
+    t = Tui(binary, demo=False)
+    t.expect_screen("Connect Telegram account")
+    entered = False
+    for _ in range(8):
+        t.send("\t")
+        t.send("\r")
+        t.pump(0.6)
+        if "[5/5 items]" in t.screen.text():
+            entered = True
+            break
+    check(entered, f"Demo button never activated the auth modal:\n{t.screen.text()}")
+    t.quit()
+
+
+def _open_upload_with_path(t, path):
+    t.send("u")
+    t.expect_screen("Upload & Encrypt")
+    t.send(path)
+    t.pump(0.3)
+    for _ in range(4):  # path -> pwd -> encrypt -> compress -> button row
+        t.send("\t")
+    t.pump(0.2)
+
+
+def s04_upload(binary):
+    t = Tui(binary)
+    t.expect_screen("[5/5 items]")
+    p1 = os.path.join(t.workdir, "upload_one.txt")
+    with open(p1, "w") as f:
+        f.write("first upload payload\n")
+    _open_upload_with_path(t, p1)
+    t.send("\r")
+    t.expect_screen("Upload complete")
+    t.expect_screen("[6/6 items]")
+    # Mouse route: SGR click on the rendered Start Upload button.
+    p2 = os.path.join(t.workdir, "upload_two.txt")
+    with open(p2, "w") as f:
+        f.write("second upload payload\n")
+    _open_upload_with_path(t, p2)
+    t.click("Start Upload")
+    t.expect_screen("Upload complete")
+    t.expect_screen("[7/7 items]")
+    t.quit()
+
+
+def s05_download(binary):
+    t = Tui(binary)
+    t.expect_screen("[5/5 items]")
+    name = t.selected_name()
+    check(name, "no selected file in the inspector")
+    t.send("d")
+    t.expect_screen("Download & Decrypt")
+    t.send("\t\t")  # dest -> pwd -> button row
+    t.pump(0.2)
+    t.send("\r")
+    t.expect_screen("Downloaded")
+    landed = os.path.join(t.workdir, name)
+    check(os.path.isfile(landed), f"downloaded file did not materialise at {landed}")
+    with open(landed) as f:
+        check("TeleVault Demo payload" in f.read(), "downloaded payload content wrong")
+    t.quit()
+
+
+def s06_trash_lifecycle(binary):
+    t = Tui(binary)
+    t.expect_screen("[5/5 items]")
+    name = t.selected_name()
+    check(name, "no selected file in the inspector")
+    # Trash it (demo semantics: flagged, not erased; count stays [5/5]).
+    t.send("x")
+    t.expect_screen("Move to Trash")
+    t.send("\r")
+    t.expect_screen("to trash")
+    t.expect_screen("[5/5 items]")
+    # Restore from the Trash view.
+    t.send("2")
+    t.pump(0.4)
+    t.send("r")
+    t.expect_screen("Restored")
+    # Trash it again from the Files view...
+    t.send("1")
+    t.pump(0.4)
+    t.send("x")
+    t.expect_screen("Move to Trash")
+    t.send("\r")
+    t.expect_screen("to trash")
+    # ...then purge permanently from the Trash view (erase -> [4/4]).
+    t.send("2")
+    t.pump(0.4)
+    t.send("x")
+    t.expect_screen("Permanently delete")
+    t.send("\r")
+    t.expect_screen("[4/4 items]")
+    check(name not in t.screen.text(), f"purged file {name} still rendered")
+    t.quit()
+
+
+def s08b_resize_during_transfer(binary):
+    t = Tui(binary)
+    t.expect_screen("[5/5 items]")
+    name = t.selected_name()
+    t.send("d")
+    t.expect_screen("Download & Decrypt")
+    t.send("\t\t")
+    t.pump(0.2)
+    t.send("\r")
+    # Resize immediately, aiming at the demo worker's progress window.
+    saw_progress = "Downloading chunks" in t.screen.text()
+    t.session.resize(40, 120)
+    t.screen = Screen(40, 120)
+    t.expect_screen("Downloaded")
+    print(f"  note: progress text observed before resize: {saw_progress}")
+    check(os.path.isfile(os.path.join(t.workdir, name)), "file missing after resized download")
+    t.quit()
+
+
+def s09_boundary_40x10(binary):
+    t = Tui(binary, rows=10, cols=40)
+    t.expect_screen("Terminal too small")
+    check("48x12" in t.screen.text(), "guard text does not state 48x12")
+    rc = t.quit()
+    check(rc in (0, None), f"exit after guard quit: {rc}")
+
+
+def s11_invalid_path(binary):
+    t = Tui(binary)
+    t.expect_screen("[5/5 items]")
+    # Nonexistent path -> the button handler's existence check fires.
+    _open_upload_with_path(t, os.path.join(t.tmp, "nope", "missing.bin"))
+    t.send("\r")
+    t.expect_screen("does not exist")
+    check("Upload & Encrypt" in t.screen.text(), "modal closed on invalid path")
+    t.send("\x1b")
+    t.pump(0.4)
+    # Metachar path: a single nonexistent path string; nothing may be created.
+    marker = os.path.join(t.tmp, "pwned_marker")
+    evil = f"{os.path.join(t.tmp, 'x')};touch {marker}"
+    _open_upload_with_path(t, evil)
+    t.send("\r")
+    t.expect_screen("does not exist")
+    t.send("\x1b")
+    t.pump(0.4)
+    check(not os.path.exists(marker), f"metachar path executed something: {marker} exists")
+    # Directory path is CHARACTERISED, not asserted as an error: the
+    # handler checks exists() only, so a directory passes to the worker.
+    # (Recorded for the Master — see the F-22 spec's S11 note.)
+    _open_upload_with_path(t, t.workdir)
+    t.send("\r")
+    t.pump(1.5)
+    print(f"  note: directory-path outcome screen tail:\n{t.screen.text()[-400:]}")
+    t.send("\x1b")
+    t.quit()
+
+
+SCENARIOS = {
+    "s01_name_column": s01_name_column,
+    "s02_auth_buttons": s02_auth_buttons,
+    "s04_upload": s04_upload,
+    "s05_download": s05_download,
+    "s06_trash_lifecycle": s06_trash_lifecycle,
+    "s08b_resize_during_transfer": s08b_resize_during_transfer,
+    "s09_boundary_40x10": s09_boundary_40x10,
+    "s11_invalid_path": s11_invalid_path,
+}
+
+
+def main(argv):
+    if len(argv) != 3 or argv[1] not in SCENARIOS:
+        print(__doc__)
+        return 2
+    try:
+        SCENARIOS[argv[1]](argv[2])
+    except PtyFailure as e:
+        print(f"FAIL {argv[1]}: {e}")
+        return 1
+    print(f"PASS {argv[1]}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
