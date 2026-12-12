@@ -101,7 +101,6 @@ if(TV_BUILD_TDLIB)
         core/index.cpp
         core/app_context.cpp
         backup/engine.cpp
-        backup/snapshot.cpp
         watcher/watcher.cpp
         webdav/stream_server.cpp
     )
@@ -114,7 +113,6 @@ if(TV_BUILD_TDLIB)
         core/index.hpp
         core/app_context.hpp
         backup/engine.hpp
-        backup/snapshot.hpp
         watcher/watcher.hpp
         webdav/stream_server.hpp
     )
