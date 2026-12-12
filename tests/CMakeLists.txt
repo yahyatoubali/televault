@@ -22,6 +22,21 @@ add_tv_test(test_qr)
 target_link_libraries(test_schedule PRIVATE tv_app)
 target_link_libraries(test_gc PRIVATE tv_app)
 
+# F-13b: binary-level CLI harness — one ctest per scenario.
+add_test(NAME cli_version_matches
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/cli/cli_harness.py version_matches
+            $<TARGET_FILE:televault> ${PROJECT_VERSION})
+add_test(NAME cli_whoami_unauthenticated
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/cli/cli_harness.py whoami_unauthenticated
+            $<TARGET_FILE:televault>)
+add_test(NAME cli_parse_error_exit_code
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/cli/cli_harness.py parse_error_exit_code
+            $<TARGET_FILE:televault>)
+
+# F-13c: PTY harness driver self-test (echo round-trip + resize delivery).
+add_test(NAME pty_self_test
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/pty/pty_harness.py self_test)
+
 add_executable(m2_cross_helper m2_cross_helper.cpp)
 target_include_directories(m2_cross_helper PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(m2_cross_helper PRIVATE tv_core pthread)
