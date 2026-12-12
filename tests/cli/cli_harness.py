@@ -29,8 +29,11 @@ class Failure(AssertionError):
     pass
 
 
-def run_binary(binary, args, env_extra=None, timeout=TIMEOUT_S):
-    """Run the binary in a fresh isolated env; return (rc, stdout, stderr, root)."""
+def run_binary(binary, args, env_extra=None, timeout=TIMEOUT_S, seed=None):
+    """Run the binary in a fresh isolated env; return (rc, stdout, stderr, root).
+
+    `seed`, if given, is called with the isolated root before the run so
+    a scenario can pre-create state (config files, directories)."""
     root = tempfile.mkdtemp(prefix="tv_cli_harness_")
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -41,6 +44,8 @@ def run_binary(binary, args, env_extra=None, timeout=TIMEOUT_S):
     }
     if env_extra:
         env.update(env_extra)
+    if seed:
+        seed(root)
     try:
         proc = subprocess.run(
             [binary, *args],
@@ -97,10 +102,44 @@ def scenario_parse_error_exit_code(binary, _arg):
     )
 
 
+def scenario_tdlib_dir_tightened_on_start(binary, _arg):
+    """F-4 (G-2) evidence scenario — NOT in the standing ctest set: it
+    only means anything against the TDLib-ON binary (the stub build
+    never constructs the session layer). Run it explicitly during
+    F-4's gate evidence. Seeds the TDLib db dir loose (0755); any
+    command that reaches the session getters (whoami -> connect) must
+    leave it at 0700. A connect() timeout afterwards does not undo the
+    tightening, which happens in the getter before TDLib opens."""
+    import stat as statmod
+    import subprocess
+
+    root = tempfile.mkdtemp(prefix="tv_cli_harness_")
+    d = os.path.join(root, "data", "televault", "tdlib")
+    os.makedirs(d)
+    os.chmod(d, 0o755)
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": root,
+        "XDG_CONFIG_HOME": os.path.join(root, "config"),
+        "XDG_DATA_HOME": os.path.join(root, "data"),
+        "TERM": "dumb",
+    }
+    timed_out = False
+    try:
+        subprocess.run([binary, "whoami"], capture_output=True, text=True,
+                       env=env, timeout=TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        timed_out = True  # tightening happens before any network wait
+    mode = statmod.S_IMODE(os.stat(d).st_mode)
+    check(mode == 0o700, f"tdlib dir mode after start: {oct(mode)} != 0o700")
+    print(f"  note: tdlib dir tightened to 0700 (connect timed out: {timed_out})")
+
+
 SCENARIOS = {
     "version_matches": scenario_version_matches,
     "whoami_unauthenticated": scenario_whoami_unauthenticated,
     "parse_error_exit_code": scenario_parse_error_exit_code,
+    "tdlib_dir_tightened_on_start": scenario_tdlib_dir_tightened_on_start,
 }
 
 
