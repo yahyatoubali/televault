@@ -194,8 +194,19 @@ TEST_F(IndexIsolation, Iso01PushInterplaySnapshotOverPushedFiles) {
     VaultOptions vopts;
     vopts.password = "pw";
     ASSERT_TRUE(vault.push(src, vopts));
-    ASSERT_TRUE(nlohmann::json::parse(fake->find(VAULT_MSG)->text)["files"].contains("pushed.txt"))
-        << "anti-vacuity: the push must land in the vault index";
+    // Anti-vacuity: the push must land in the vault index. The files
+    // map is keyed by file id (not name), so find the new entry and
+    // check its metadata message carries the pushed file's name.
+    auto files_after = nlohmann::json::parse(fake->find(VAULT_MSG)->text)["files"];
+    ASSERT_EQ(files_after.size(), 3u) << "anti-vacuity: seeded pair + the pushed file";
+    std::string pushed_id;
+    for (auto& [k, v] : files_after.items())
+        if (k != "fileA" && k != "fileB") pushed_id = k;
+    ASSERT_FALSE(pushed_id.empty());
+    auto* meta_msg = fake->find(files_after[pushed_id].get<int64_t>());
+    ASSERT_NE(meta_msg, nullptr);
+    EXPECT_NE(meta_msg->text.find("pushed.txt"), std::string::npos)
+        << "anti-vacuity: the new index entry's metadata names pushed.txt";
 
     // 2. Snapshot create (incremental, name-matched to the pushed
     // entry) must not touch the vault index from here on.
