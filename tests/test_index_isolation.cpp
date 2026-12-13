@@ -13,8 +13,9 @@
 // snapshot-direction case asserts the strict rejection that always
 // held, and the F21Predicate* cases pin the compatibility boundary
 // (typeless messages — the shape this tree's own writer produces —
-// keep loading). Only the Iso09Remove* characterisation (F-27's
-// defect) still runs outside the gate composition.
+// keep loading). Since F-27 landed, the Iso09Remove case is also
+// inverted and in the gate (Iso09RemoveStaysRemovedAfterSave plus
+// the F27* cases): this suite now runs with NO filter exclusions.
 
 #include "fake_transport.hpp"
 
@@ -509,26 +510,19 @@ TEST_F(IndexIsolation, Iso09InterleavedOperations) {
 
     // Final state: both indexes load cleanly in fresh managers; the
     // vault side still holds exactly the fixture pair plus fileC.
-    // (Removal across save is NOT asserted here — see the
-    // characterisation case below: it is defective today.)
+    // (Removal across save is asserted by the F-27 cases below.)
     IndexManager fresh_mgr(*fake);
     ASSERT_TRUE(fresh_mgr.load(CHAT));
     EXPECT_EQ(fresh_mgr.index().files.size(), 3u);
     EXPECT_TRUE(fresh_mgr.index().files.contains("fileC"));
 }
 
-// ── ISO-09b CHARACTERISATION (not in the gate composition): removal
-// does not survive save(). IndexManager::save() syncs first, and
-// sync_internal's union merge re-adopts the removed entry from the
-// not-yet-edited remote index — so remove_file + save writes the
-// entry back. Production paths hit this: vault purge
-// (remove_file + save after deleting the chunk messages) leaves a
-// ghost index entry pointing at deleted data, and
-// TeleVault::remove_index_entry has the same shape. This case pins
-// today's behaviour; a fix item (tombstone-aware merge or
-// remove-after-sync ordering) inverts it and moves it into the
-// gate composition, like the Iso07 pair will at F-21.
-TEST_F(IndexIsolation, Iso09RemoveResurrectedBySaveSyncCharacterisation) {
+// ── ISO-09b / F-27 (IN THE GATE): removal survives save() ─────────────
+// IndexManager::save() syncs first, and the union merge used to
+// re-adopt the removed entry from the not-yet-edited remote index.
+// F-27 makes deletion a mergeable fact: remove_file records a
+// durable tombstone in the index itself, and the merge honours it.
+TEST_F(IndexIsolation, Iso09RemoveStaysRemovedAfterSave) {
     {
         IndexManager mgr(*fake);
         ASSERT_TRUE(mgr.load(CHAT));
@@ -541,10 +535,143 @@ TEST_F(IndexIsolation, Iso09RemoveResurrectedBySaveSyncCharacterisation) {
         mgr.remove_file("fileC");
         ASSERT_TRUE(mgr.save(CHAT));
     }
-    auto files_now = nlohmann::json::parse(fake->find(VAULT_MSG)->text)["files"];
-    // Defective today: fileC is back.
-    EXPECT_EQ(files_now.size(), 3u);
-    EXPECT_TRUE(files_now.contains("fileC"));
+    auto written = nlohmann::json::parse(fake->find(VAULT_MSG)->text);
+    EXPECT_EQ(written["files"].size(), 2u);
+    EXPECT_FALSE(written["files"].contains("fileC"));
+    // The deletion is carried in the index as a tombstone.
+    ASSERT_TRUE(written.contains("removed"));
+    EXPECT_TRUE(written["removed"].contains("fileC"));
+}
+
+// F-27 vector 2 — the remove_index_entry shape: the fid's
+// FileMetadata message stays on the channel by design; sync's
+// discovery must not resurrect the removed entry from it.
+TEST_F(IndexIsolation, F27RemoveIndexEntryShapeNotRediscovered) {
+    fake->seed_message(999, R"({"id":"fileC","name":"c.txt","chunks":[]})");
+    {
+        IndexManager mgr(*fake);
+        ASSERT_TRUE(mgr.load(CHAT));
+        ASSERT_TRUE(mgr.index().files.contains("fileC")) << "setup: discovery should have found fileC";
+        mgr.remove_file("fileC");
+        ASSERT_TRUE(mgr.save(CHAT));
+    }
+    auto written = nlohmann::json::parse(fake->find(VAULT_MSG)->text);
+    EXPECT_FALSE(written["files"].contains("fileC"));
+    IndexManager fresh(*fake);
+    ASSERT_TRUE(fresh.load(CHAT));
+    EXPECT_FALSE(fresh.index().files.contains("fileC"));
+    EXPECT_TRUE(fresh.index().files.contains("fileA"));
+}
+
+// F-27 decisive case — a second machine holding the entry cannot
+// resurrect it by saving: its pre-sync adopts the tombstone and
+// drops the entry from its own write. (The session-only
+// alternative fails this by construction.)
+TEST_F(IndexIsolation, F27SecondMachineCannotResurrect) {
+    {
+        IndexManager mgr(*fake);
+        ASSERT_TRUE(mgr.load(CHAT));
+        mgr.add_file("fileC", 999);
+        ASSERT_TRUE(mgr.save(CHAT));
+    }
+    IndexManager a(*fake), b(*fake);
+    ASSERT_TRUE(a.load(CHAT));
+    ASSERT_TRUE(b.load(CHAT));
+    ASSERT_TRUE(b.index().files.contains("fileC"));
+    a.remove_file("fileC");
+    ASSERT_TRUE(a.save(CHAT));
+    ASSERT_TRUE(b.save(CHAT));
+    auto written = nlohmann::json::parse(fake->find(VAULT_MSG)->text);
+    EXPECT_EQ(written["files"].size(), 2u);
+    EXPECT_FALSE(written["files"].contains("fileC"));
+    EXPECT_FALSE(b.index().files.contains("fileC"));
+}
+
+// F-27 re-add, newer writer: the manager HOLDS the tombstone
+// when a remote index whose version is NEWER than the tombstone
+// carries the fid again — the merge accepts the entry and drops
+// the tombstone (rule b, accept branch).
+TEST_F(IndexIsolation, F27ReAddByNewerWriterAccepted) {
+    int64_t tombstone_version = 0;
+    {
+        IndexManager mgr(*fake);
+        ASSERT_TRUE(mgr.load(CHAT));
+        mgr.add_file("fileC", 999);
+        ASSERT_TRUE(mgr.save(CHAT));
+    }
+    {
+        IndexManager mgr(*fake);
+        ASSERT_TRUE(mgr.load(CHAT));
+        mgr.remove_file("fileC");
+        ASSERT_TRUE(mgr.save(CHAT));
+    }
+    IndexManager mgr(*fake);
+    ASSERT_TRUE(mgr.load(CHAT));
+    ASSERT_TRUE(mgr.index().removed.contains("fileC"));
+    tombstone_version = mgr.index().removed.at("fileC");
+    // A newer writer re-adds fileC (its index post-dates the
+    // deletion and carries no tombstone).
+    auto crafted = nlohmann::json::parse(fake->find(VAULT_MSG)->text);
+    crafted["version"] = tombstone_version + 5;
+    crafted["files"]["fileC"] = 999;
+    crafted.erase("removed");
+    fake->messages.at(VAULT_MSG).text = crafted.dump();
+
+    ASSERT_TRUE(mgr.sync(CHAT));
+    EXPECT_TRUE(mgr.index().files.contains("fileC"));
+    EXPECT_FALSE(mgr.index().removed.contains("fileC"));
+}
+
+// F-27 stale remote: a remote index OLDER than the tombstone
+// still carrying the fid (a stale writer's state surfacing as
+// the newest candidate) — the merge skips the entry (rule b,
+// skip branch) and keeps the tombstone.
+TEST_F(IndexIsolation, F27StaleRemoteCannotResurrect) {
+    {
+        IndexManager mgr(*fake);
+        ASSERT_TRUE(mgr.load(CHAT));
+        mgr.add_file("fileC", 999);
+        ASSERT_TRUE(mgr.save(CHAT));
+    }
+    IndexManager mgr(*fake);
+    ASSERT_TRUE(mgr.load(CHAT));
+    mgr.remove_file("fileC");
+    ASSERT_TRUE(mgr.save(CHAT));
+    ASSERT_TRUE(mgr.index().removed.contains("fileC"));
+    // The channel's index reverts to the pre-removal content
+    // (older version, fid present, no tombstone).
+    auto crafted = nlohmann::json::parse(fake->find(VAULT_MSG)->text);
+    crafted["version"] = mgr.index().removed.at("fileC") - 1;
+    crafted["files"]["fileC"] = 999;
+    crafted.erase("removed");
+    fake->messages.at(VAULT_MSG).text = crafted.dump();
+
+    mgr.sync(CHAT);  // merges nothing — the stale entry is skipped
+    EXPECT_FALSE(mgr.index().files.contains("fileC"));
+    EXPECT_TRUE(mgr.index().removed.contains("fileC"));
+}
+
+// F-27 re-add, local: add_file after a removal clears the
+// tombstone, and the re-added entry is what the next save writes.
+TEST_F(IndexIsolation, F27AddFileClearsTombstone) {
+    {
+        IndexManager mgr(*fake);
+        ASSERT_TRUE(mgr.load(CHAT));
+        mgr.add_file("fileC", 999);
+        ASSERT_TRUE(mgr.save(CHAT));
+    }
+    IndexManager mgr(*fake);
+    ASSERT_TRUE(mgr.load(CHAT));
+    mgr.remove_file("fileC");
+    ASSERT_TRUE(mgr.save(CHAT));
+    mgr.add_file("fileC", 555);
+    ASSERT_TRUE(mgr.save(CHAT));
+    auto written = nlohmann::json::parse(fake->find(VAULT_MSG)->text);
+    EXPECT_TRUE(written["files"].contains("fileC"));
+    EXPECT_EQ(written["files"]["fileC"].get<int64_t>(), 555);
+    if (written.contains("removed")) {
+        EXPECT_FALSE(written["removed"].contains("fileC"));
+    }
 }
 
 // ── ISO-10: pin discipline ──────────────────────────────────────────────

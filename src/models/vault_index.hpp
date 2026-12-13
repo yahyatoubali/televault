@@ -11,6 +11,13 @@ namespace tv {
 struct VaultIndex {
     int64_t version{1};
     std::unordered_map<std::string, int64_t> files;
+    // F-27: durable deletion tombstones — fid → the index version
+    // that first carried the deletion. Deletion must be a
+    // mergeable fact: the sync merge is union-only, so without
+    // tombstones a removed entry is resurrected by the next save's
+    // pre-sync (and by any peer's save). Serialised only when
+    // non-empty (see to_json).
+    std::unordered_map<std::string, int64_t> removed;
     double updated_at{0.0};
 
     static constexpr int64_t CURRENT_VERSION = 1;
@@ -42,6 +49,11 @@ inline void to_json(nlohmann::json& j, const VaultIndex& idx) {
     if (idx.updated_at > 0.0) {
         j["updated_at"] = idx.updated_at;
     }
+    // F-27: emitted only when non-empty — a vault that never
+    // removed anything keeps the exact pre-F-27 byte shape.
+    if (!idx.removed.empty()) {
+        j["removed"] = idx.removed;
+    }
 }
 
 inline void from_json(const nlohmann::json& j, VaultIndex& idx) {
@@ -56,6 +68,15 @@ inline void from_json(const nlohmann::json& j, VaultIndex& idx) {
         for (const auto& [key, val] : j["files"].items()) {
             if (!val.is_null() && val.is_number_integer()) {
                 idx.files[key] = val.get<int64_t>();
+            }
+        }
+    }
+
+    idx.removed.clear();
+    if (j.contains("removed") && j["removed"].is_object()) {
+        for (const auto& [key, val] : j["removed"].items()) {
+            if (!val.is_null() && val.is_number_integer()) {
+                idx.removed[key] = val.get<int64_t>();
             }
         }
     }
