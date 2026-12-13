@@ -336,13 +336,16 @@ def s11_invalid_path(binary):
     t.send("\x1b")
     t.pump(0.4)
     check(not os.path.exists(marker), f"metachar path executed something: {marker} exists")
-    # Directory path is CHARACTERISED, not asserted as an error: the
-    # handler checks exists() only, so a directory passes to the worker.
-    # (Recorded for the Master — see the F-22 spec's S11 note.)
+    # Directory path — STRICT since F-25: the handler's is_regular_file
+    # check rejects it with an error, the modal stays open, and no
+    # entry is created (the item count stays [5/5 items]). (Before F-25
+    # this case was characterised only: a directory passed exists() and
+    # reached the worker.)
     _open_upload_with_path(t, t.workdir)
     t.send("\r")
-    t.pump(1.5)
-    print(f"  note: directory-path outcome screen tail:\n{t.screen.text()[-400:]}")
+    t.expect_screen("not a regular file")
+    check("Upload & Encrypt" in t.screen.text(), "modal closed on directory path")
+    check("[5/5 items]" in t.screen.text(), "directory path created a vault entry")
     t.send("\x1b")
     t.quit()
 

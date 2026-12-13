@@ -785,6 +785,13 @@ public:
                 upload_state_.set_status("Error: Local file does not exist or is unreadable!");
                 return;
             }
+            // F-25: a directory passes exists() and used to reach the
+            // worker, which reported a bogus success. Only a regular
+            // file may start an upload.
+            if (!std::filesystem::is_regular_file(upload_path, ec) || ec) {
+                upload_state_.set_status("Error: Path is not a regular file!");
+                return;
+            }
             upload_state_.running = true;
             upload_state_.progress = 0.0f;
             upload_state_.set_status("Uploading...");
