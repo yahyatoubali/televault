@@ -1448,8 +1448,55 @@ public:
             })
         });
 
+        // ── F-29: product-owned Tab traversal for the input modals ──────
+        // QA's discrimination (plan-fix F-29) measured stock FTXUI
+        // container traversal intermittently NOT converting Tab into
+        // focus movement at the checkbox transitions (~22% of first
+        // opens, permanent for that modal session; activation-given-
+        // focus is 100%). The product therefore drives Tab itself:
+        // a CatchEvent inside each input modal's Renderer advances
+        // focus through a fixed order via TakeFocus() (the primitive
+        // F-28 proved on this tree). At the last stop (the button
+        // row) the event falls through to the row's own intra-button
+        // movement, exactly as stock; TabReverse mirrors; every
+        // other event is untouched. The wrapper sits inside the
+        // modal's Renderer, so it sees events only while that modal
+        // is the active tab.
+        auto make_tab_nav = [](Component container, std::vector<Component> order) {
+            return CatchEvent(container, [container, order](Event event) {
+                if (event != Event::Tab && event != Event::TabReverse) {
+                    return false;
+                }
+                auto active = container->ActiveChild();
+                if (!active) return false;
+                int idx = -1;
+                for (int i = 0; i < static_cast<int>(order.size()); ++i) {
+                    if (order[i].get() == active.get()) {
+                        idx = i;
+                        break;
+                    }
+                }
+                if (idx < 0) return false;
+                if (event == Event::Tab) {
+                    if (idx == static_cast<int>(order.size()) - 1) {
+                        return false;  // button row: fall through
+                    }
+                    order[idx + 1]->TakeFocus();
+                    return true;
+                }
+                if (idx == 0) return false;
+                order[idx - 1]->TakeFocus();
+                return true;
+            });
+        };
+        auto upload_tab_nav = make_tab_nav(upload_container, {
+            upload_input_path, upload_input_pwd, upload_cb_encrypt,
+            upload_cb_compress, upload_btn_row});
+        auto download_tab_nav = make_tab_nav(download_container, {
+            download_input_dest, download_input_pwd, download_btn_row});
+
         // ── Modal Renderers ──────────────────────────────────────────────────
-        auto upload_modal_renderer = Renderer(upload_container, [&] {
+        auto upload_modal_renderer = Renderer(upload_tab_nav, [&] {
             bool running = upload_state_.running;
             auto progress_gauge = running ? gauge(upload_state_.progress.load()) | color(Color::Green) : text("");
             std::string status = upload_state_.get_status();
@@ -1471,7 +1518,7 @@ public:
             }) | borderRounded | size(WIDTH, GREATER_THAN, 55) | bgcolor(Color::RGB(20, 24, 32));
         });
 
-        auto download_modal_renderer = Renderer(download_container, [&] {
+        auto download_modal_renderer = Renderer(download_tab_nav, [&] {
             auto* selected = get_selected_file();
             std::string file_info_hdr = selected ? std::format("Target: {} ({})", selected->name, format_file_size(selected->size)) : "No file selected";
             bool running = download_state_.running;
