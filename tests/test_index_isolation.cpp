@@ -176,6 +176,38 @@ TEST_F(IndexIsolation, Iso01BackupCreateDoesNotTouchVaultIndex) {
     EXPECT_EQ(snaps.size(), 2u); // snap1 + the new one
 }
 
+// ── ISO-01 extension (S-3 condition, Final Check): ISO-01's create
+// runs over a SEEDED vault entry. This companion case covers the
+// interplay the seed cannot: the file arrives via a real
+// TeleVault::push over the fake first, and only then does snapshot
+// create run against it. The push legitimately rewrites the vault
+// index through the vault's own save path; the invariant is that
+// the snapshot create AFTER it does not. Runs on a seam+F-8
+// composed state (the push uses the configured chunk size).
+TEST_F(IndexIsolation, Iso01PushInterplaySnapshotOverPushedFiles) {
+    TeleVault vault(*fake);
+    ASSERT_TRUE(vault.initialize(CHAT, false));
+    BackupEngine engine(vault, *fake);
+
+    // 1. The file arrives via push over the fake.
+    auto src = write_source_file("pushed.txt", "pushed-via-fake");
+    VaultOptions vopts;
+    vopts.password = "pw";
+    ASSERT_TRUE(vault.push(src, vopts));
+    ASSERT_TRUE(nlohmann::json::parse(fake->find(VAULT_MSG)->text)["files"].contains("pushed.txt"))
+        << "anti-vacuity: the push must land in the vault index";
+
+    // 2. Snapshot create (incremental, name-matched to the pushed
+    // entry) must not touch the vault index from here on.
+    vault_bytes = fake->find(VAULT_MSG)->text;
+    fake->clear_log();
+    ASSERT_TRUE(engine.create_snapshot("iso1push", {src}, "pw", /*incremental=*/true));
+    expect_vault_index_untouched();
+    // Anti-vacuity: the snapshot side really did work.
+    auto snaps = engine.list_snapshots();
+    EXPECT_EQ(snaps.size(), 2u);  // snap1 + the new one
+}
+
 // ── ISO-02: backup list/restore/delete/prune do not touch it ────────────
 TEST_F(IndexIsolation, Iso02ListDoesNotTouchVaultIndex) {
     TeleVault vault(*fake);
