@@ -265,9 +265,9 @@ public:
         }
         {
             std::lock_guard lock(download_mutex_);
-            for (auto& [id, promise] : pending_downloads_) {
+            for (auto& [id, entry] : pending_downloads_) {
                 try {
-                    promise->set_value(false);
+                    entry.promise->set_value(false);
                 } catch (...) {}
             }
             pending_downloads_.clear();
@@ -815,7 +815,6 @@ public:
     // ── File operations ─────────────────────────────────────────────
     bool download_file(int32_t file_id, FileProgressCallback cb) const {
         auto self = const_cast<Impl*>(this);
-        self->file_progress_cb_ = cb;
 
         // Fast path: check if file is already completely downloaded
         auto existing = get_file_info(file_id);
@@ -831,7 +830,9 @@ public:
             std::lock_guard lock(self->download_mutex_);
             promise = std::make_shared<std::promise<bool>>();
             future = promise->get_future();
-            self->pending_downloads_[file_id] = promise;
+            // F-19b: the progress callback lives in the per-file
+            // entry, never in a shared member.
+            self->pending_downloads_[file_id] = PendingDownload{promise, cb};
         }
 
         auto download = make_object<tda::downloadFile>();
@@ -1355,37 +1356,31 @@ private:
     void handle_file_update(ObjectPtr file_obj) {
         if (!file_obj || file_obj->get_id() != tda::file::ID) return;
         auto& file = static_cast<tda::file&>(*file_obj);
-        if (file_progress_cb_) {
-            file_progress_cb_(file.id_, file.local_->downloaded_size_, file.size_);
+        // F-19b: route progress to the callback registered for
+        // THIS file; an update for a file with no pending
+        // download invokes nobody's callback.
+        const bool completed = file.local_->is_downloading_completed_;
+        const bool failed = !completed && !file.local_->is_downloading_active_
+                            && !file.local_->can_be_downloaded_;
+        FileProgressCallback cb;
+        std::shared_ptr<std::promise<bool>> p;
+        {
+            std::lock_guard lock(download_mutex_);
+            if (auto it = pending_downloads_.find(file.id_); it != pending_downloads_.end()) {
+                cb = it->second.cb;
+                if (completed || failed) {
+                    p = it->second.promise;
+                    pending_downloads_.erase(it);
+                }
+            }
         }
-        if (file.local_->is_downloading_completed_) {
-            std::shared_ptr<std::promise<bool>> p;
-            {
-                std::lock_guard lock(download_mutex_);
-                if (auto it = pending_downloads_.find(file.id_); it != pending_downloads_.end()) {
-                    p = it->second;
-                    pending_downloads_.erase(it);
-                }
-            }
-            if (p) {
-                try {
-                    p->set_value(true);
-                } catch (...) {}
-            }
-        } else if (!file.local_->is_downloading_active_ && !file.local_->can_be_downloaded_) {
-            std::shared_ptr<std::promise<bool>> p;
-            {
-                std::lock_guard lock(download_mutex_);
-                if (auto it = pending_downloads_.find(file.id_); it != pending_downloads_.end()) {
-                    p = it->second;
-                    pending_downloads_.erase(it);
-                }
-            }
-            if (p) {
-                try {
-                    p->set_value(false);
-                } catch (...) {}
-            }
+        if (cb) {
+            cb(file.id_, file.local_->downloaded_size_, file.size_);
+        }
+        if (p) {
+            try {
+                p->set_value(completed);
+            } catch (...) {}
         }
     }
 
@@ -1399,7 +1394,6 @@ private:
     std::atomic<AuthState> auth_state_{AuthState::None};
     AuthCodeCallback code_cb_;
     AuthPasswordCallback pw_cb_;
-    FileProgressCallback file_progress_cb_;
 
     int32_t api_id_{};
     std::string api_hash_;
@@ -1412,7 +1406,13 @@ private:
     std::map<uint64_t, std::shared_ptr<std::promise<ObjectPtr>>> pending_;
     std::map<int64_t, std::shared_ptr<std::promise<int64_t>>> pending_sends_;
     std::map<int64_t, int64_t> completed_sends_;
-    std::map<int32_t, std::shared_ptr<std::promise<bool>>> pending_downloads_;
+    // F-19b: per-download state — the completion promise and
+    // the progress callback travel together, keyed by file id.
+    struct PendingDownload {
+        std::shared_ptr<std::promise<bool>> promise;
+        FileProgressCallback cb;
+    };
+    std::map<int32_t, PendingDownload> pending_downloads_;
     std::mutex mutex_;
     std::mutex send_mutex_;
     std::mutex download_mutex_;
