@@ -54,6 +54,9 @@ public:
     bool create_channel(const std::string& title);
     bool set_channel(int64_t channel_id);
     bool is_valid_channel(int64_t channel_id) const;
+    // F-10: the failed §4 check ("C-2: ...") from the last
+    // is_valid_channel call, or "" when it passed.
+    std::string last_channel_check_error() const;
     int64_t get_channel_id() const;
 
     // Message operations

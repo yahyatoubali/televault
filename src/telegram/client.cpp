@@ -1,4 +1,5 @@
 #include "client.hpp"
+#include "channel_check.hpp"
 #include "session.hpp"
 #include "qr.hpp"
 #include "../util/logging.hpp"
@@ -459,11 +460,22 @@ public:
         create->title_ = title;
         create->is_channel_ = true;
         create->description_ = "TeleVault encrypted storage";
+        // F-10 invariant: a channel created this way is private by
+        // construction — createNewSupergroupChat assigns no username.
+        // Never assign a public username here; C-2 depends on it.
 
         auto result = send_query_sync(std::move(create));
         if (!result) return false;
         if (result->get_id() == tda::chat::ID) {
             channel_id_ = static_cast<tda::chat&>(*result).id_;
+            // C-5: verify the new channel (C-1/C-2/C-4/C-8) before its
+            // id is used or saved anywhere.
+            if (!is_valid_channel(channel_id_)) {
+                spdlog::error("Created channel {} failed validation ({}); not using it",
+                              channel_id_, last_channel_check_error_);
+                channel_id_ = 0;
+                return false;
+            }
             return true;
         }
         if (result->get_id() == tda::error::ID) {
@@ -481,12 +493,96 @@ public:
         return true;
     }
 
+    // F-10: full §4 validation (C-1/C-2/C-4/C-8) via the pure helper
+    // in channel_check.hpp; the failed check is kept for the caller
+    // (C-6: setup names it) in last_channel_check_error_.
     bool is_valid_channel(int64_t channel_id) const {
+        last_channel_check_error_.clear();
+        auto* self = const_cast<Impl*>(this);
+        auto fail = [&](const std::string& check, const std::string& reason) {
+            last_channel_check_error_ = check + ": " + reason;
+            spdlog::error("Channel check {} failed for {}: {}", check, channel_id, reason);
+            return false;
+        };
+
         auto get = make_object<tda::getChat>();
         get->chat_id_ = channel_id;
-        auto result = const_cast<Impl*>(this)->send_query_sync(std::move(get));
-        return result && result->get_id() == tda::chat::ID;
+        auto result = self->send_query_sync(std::move(get));
+        if (!result || result->get_id() != tda::chat::ID) {
+            return fail("C-1", "chat could not be read");
+        }
+        auto& chat = static_cast<tda::chat&>(*result);
+
+        ChannelProperties props;
+        int64_t supergroup_id = 0;
+        switch (chat.type_->get_id()) {
+            case tda::chatTypeSupergroup::ID: {
+                auto& t = static_cast<tda::chatTypeSupergroup&>(*chat.type_);
+                props.kind = ChatKind::Supergroup;
+                props.is_channel = t.is_channel_;
+                supergroup_id = t.supergroup_id_;
+                break;
+            }
+            case tda::chatTypeBasicGroup::ID: props.kind = ChatKind::BasicGroup; break;
+            case tda::chatTypePrivate::ID: props.kind = ChatKind::PrivateChat; break;
+            case tda::chatTypeSecret::ID: props.kind = ChatKind::SecretChat; break;
+            default: props.kind = ChatKind::Unknown; break;
+        }
+
+        if (props.kind == ChatKind::Supergroup) {
+            auto gs = make_object<tda::getSupergroup>();
+            gs->supergroup_id_ = supergroup_id;
+            auto sg = self->send_query_sync(std::move(gs));
+            if (sg && sg->get_id() == tda::supergroup::ID) {
+                props.username = static_cast<tda::supergroup&>(*sg).username_;
+            }
+            auto gf = make_object<tda::getSupergroupFullInfo>();
+            gf->supergroup_id_ = supergroup_id;
+            auto fi = self->send_query_sync(std::move(gf));
+            if (fi && fi->get_id() == tda::supergroupFullInfo::ID) {
+                props.member_count = static_cast<tda::supergroupFullInfo&>(*fi).member_count_;
+            }
+            auto me_q = make_object<tda::getMe>();
+            auto me_r = self->send_query_sync(std::move(me_q));
+            if (me_r && me_r->get_id() == tda::user::ID) {
+                auto gm = make_object<tda::getChatMember>();
+                gm->chat_id_ = channel_id;
+                auto sender = make_object<tda::messageSenderUser>();
+                sender->user_id_ = static_cast<tda::user&>(*me_r).id_;
+                gm->member_id_ = std::move(sender);
+                auto cm = self->send_query_sync(std::move(gm));
+                if (cm && cm->get_id() == tda::chatMember::ID) {
+                    auto& member = static_cast<tda::chatMember&>(*cm);
+                    switch (member.status_->get_id()) {
+                        case tda::chatMemberStatusCreator::ID:
+                            props.status = MemberStatus::Creator; break;
+                        case tda::chatMemberStatusAdministrator::ID: {
+                            props.status = MemberStatus::Administrator;
+                            auto& st = static_cast<tda::chatMemberStatusAdministrator&>(*member.status_);
+                            if (st.rights_) {
+                                props.can_post = st.rights_->can_post_messages_;
+                                props.can_edit = st.rights_->can_edit_messages_;
+                                props.can_delete = st.rights_->can_delete_messages_;
+                                props.can_pin = st.rights_->can_pin_messages_;
+                            }
+                            break;
+                        }
+                        case tda::chatMemberStatusMember::ID: props.status = MemberStatus::Member; break;
+                        case tda::chatMemberStatusRestricted::ID: props.status = MemberStatus::Restricted; break;
+                        case tda::chatMemberStatusLeft::ID: props.status = MemberStatus::Left; break;
+                        case tda::chatMemberStatusBanned::ID: props.status = MemberStatus::Kicked; break;
+                        default: break;
+                    }
+                }
+            }
+        }
+
+        auto verdict = channel_properties_ok(props);
+        if (!verdict.ok) return fail(verdict.check, verdict.reason);
+        return true;
     }
+
+    std::string last_channel_check_error() const { return last_channel_check_error_; }
 
     int64_t get_channel_id() const { return channel_id_; }
 
@@ -1369,6 +1465,7 @@ private:
     std::string db_dir_;
     std::string files_dir_;
     int64_t channel_id_{};
+    mutable std::string last_channel_check_error_; // F-10 (C-6 surfacing)
 
     // Request tracking
     uint64_t next_query_id_{};
@@ -1404,6 +1501,7 @@ void TelegramClient::set_api_params(int32_t id, const std::string& hash) {
 bool TelegramClient::create_channel(const std::string& title) { return impl_->create_channel(title); }
 bool TelegramClient::set_channel(int64_t id) { return impl_->set_channel(id); }
 bool TelegramClient::is_valid_channel(int64_t id) const { return impl_->is_valid_channel(id); }
+std::string TelegramClient::last_channel_check_error() const { return impl_->last_channel_check_error(); }
 int64_t TelegramClient::get_channel_id() const { return impl_->get_channel_id(); }
 
 int64_t TelegramClient::send_text(int64_t chat, const std::string& text, int64_t reply) {

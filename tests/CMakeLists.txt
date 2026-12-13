@@ -7,6 +7,7 @@ function(add_tv_test NAME)
 endfunction()
 
 add_tv_test(test_models)
+add_tv_test(test_channel_validation)
 
 # F-17: exit-code matrix scenarios (need the F-13(b) CLI harness;
 # registers where both branches are present).

@@ -107,6 +107,7 @@ if(TV_BUILD_TDLIB)
     )
     list(APPEND APP_HEADERS
         telegram/client.hpp
+        telegram/channel_check.hpp
         telegram/auth.hpp
         telegram/session.hpp
         core/vault.hpp
