@@ -251,10 +251,17 @@ def type_verified(t, s):
     before sending the rest; absence from the raw stream means the
     chunk never landed, so resending it cannot duplicate."""
     head = s[:6].encode()
+    # F-28 tooling fix (Test & QA): the head check must search only
+    # output that arrived AFTER this call began. Searching the whole
+    # accumulated stream lets a previous modal's leftover frames
+    # satisfy the check for a path that never landed — exactly how
+    # the second Upload modal's dead input was masked during the
+    # item-3 gate runs (F-28 discrimination, 13 Dec).
+    start = len(t.session.output)
     t.send(s[:6])
     deadline = time.monotonic() + 3.0
     while time.monotonic() < deadline:
-        if head in bytes(t.session.output):
+        if head in bytes(t.session.output[start:]):
             break
         t.pump(0.25)
     else:
