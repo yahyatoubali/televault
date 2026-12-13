@@ -152,28 +152,28 @@ TEST(ShareServerF11, DefaultsAndTokenRules) {
 TEST(ShareServerF11, PinFlowCookieAndHeader) {
     ShareFixture fx;
     tv::ShareServer server(*fx.vault);
-    ASSERT_TRUE(server.start(fx.share_opts(18099), false));
+    ASSERT_TRUE(server.start(fx.share_opts(18299), false));
     const std::string base = "/s/" + server.token();
 
     // No PIN presented -> the form, and no ?pin= anywhere in it.
-    auto form = http_request(18099, "GET", base + "/");
+    auto form = http_request(18299, "GET", base + "/");
     ASSERT_EQ(form.status, 200);
     EXPECT_NE(form.body.find("Protected Share"), std::string::npos);
     EXPECT_EQ(form.body.find("?pin="), std::string::npos);
 
     // The query parameter is no longer an auth channel.
-    auto via_query = http_request(18099, "GET", base + "/?pin=246810");
+    auto via_query = http_request(18299, "GET", base + "/?pin=246810");
     ASSERT_EQ(via_query.status, 200);
     EXPECT_NE(via_query.body.find("Protected Share"), std::string::npos)
         << "?pin= must not authenticate";
 
     // Wrong PIN via POST -> form again (and a recorded failure).
-    auto wrong = http_request(18099, "POST", base + "/", {}, "pin=000000");
+    auto wrong = http_request(18299, "POST", base + "/", {}, "pin=000000");
     ASSERT_EQ(wrong.status, 200);
     EXPECT_NE(wrong.body.find("Protected Share"), std::string::npos);
 
     // Correct PIN via POST -> 302 + cookie, PIN not in the Location.
-    auto post = http_request(18099, "POST", base + "/", {}, "pin=246810");
+    auto post = http_request(18299, "POST", base + "/", {}, "pin=246810");
     ASSERT_EQ(post.status, 302);
     auto cookie = post.header("Set-Cookie");
     EXPECT_NE(cookie.find("tv_pin=246810"), std::string::npos);
@@ -181,20 +181,20 @@ TEST(ShareServerF11, PinFlowCookieAndHeader) {
     EXPECT_EQ(post.header("Location").find("pin"), std::string::npos);
 
     // Cookie auth reaches the share page; its links carry no PIN.
-    auto page = http_request(18099, "GET", base + "/",
+    auto page = http_request(18299, "GET", base + "/",
                              {{"Cookie", "tv_pin=246810"}});
     ASSERT_EQ(page.status, 200);
     EXPECT_NE(page.body.find("Download File"), std::string::npos);
     EXPECT_EQ(page.body.find("?pin="), std::string::npos);
 
     // Cookie auth reaches the file bytes.
-    auto dl = http_request(18099, "GET", base + "/download",
+    auto dl = http_request(18299, "GET", base + "/download",
                            {{"Cookie", "tv_pin=246810"}});
     ASSERT_EQ(dl.status, 200);
     EXPECT_EQ(dl.body, fx.content);
 
     // Header auth (API clients) also reaches the bytes.
-    auto hdr = http_request(18099, "GET", base + "/download",
+    auto hdr = http_request(18299, "GET", base + "/download",
                             {{"X-Pin", "246810"}});
     ASSERT_EQ(hdr.status, 200);
     EXPECT_EQ(hdr.body, fx.content);
@@ -205,17 +205,17 @@ TEST(ShareServerF11, PinFlowCookieAndHeader) {
 TEST(ShareServerF11, RateLimitR5) {
     ShareFixture fx;
     tv::ShareServer server(*fx.vault);
-    ASSERT_TRUE(server.start(fx.share_opts(18100), false));
+    ASSERT_TRUE(server.start(fx.share_opts(18300), false));
     const std::string base = "/s/" + server.token();
 
     // Five failed attempts are tolerated (form, not 429)...
     for (int i = 0; i < 5; ++i) {
-        auto r = http_request(18100, "GET", base + "/", {{"X-Pin", "000000"}});
+        auto r = http_request(18300, "GET", base + "/", {{"X-Pin", "000000"}});
         ASSERT_EQ(r.status, 200) << "attempt " << (i + 1);
     }
     // ...the next request from the same source is refused with 429,
     // even though it presents the CORRECT pin (lockout is per source).
-    auto sixth = http_request(18100, "GET", base + "/", {{"X-Pin", "246810"}});
+    auto sixth = http_request(18300, "GET", base + "/", {{"X-Pin", "246810"}});
     EXPECT_EQ(sixth.status, 429);
 
     server.stop();
