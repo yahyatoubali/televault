@@ -176,6 +176,7 @@ TEST(ReadPathIntegrity, LegacyEntryWithoutOriginalHashStillReads) {
     }
     ASSERT_GT(blanked, 0) << "fixture failed to produce a legacy-shaped entry";
     fx.vault = std::make_unique<TeleVault>(fx.fake); // reload from the channel
+    ASSERT_TRUE(fx.vault->initialize(IntegrityFixture::CHAT));
     auto dst = fx.root / "a_out.bin";
     EXPECT_TRUE(fx.vault->pull("a.bin", dst.string(), fx.pw()));
     EXPECT_EQ(fs::file_size(dst), 150u * 1024);
