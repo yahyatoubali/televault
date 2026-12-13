@@ -10,6 +10,7 @@
 #include "../crypto/kdf.hpp"
 #include "../models/config.hpp"
 #include "../util/format.hpp"
+#include "../util/config.hpp"
 
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
