@@ -192,6 +192,23 @@ public:
         if (!running_) return;
         running_ = false;
 
+        // Wake the blocking accept() in run_loop with a throwaway
+        // self-connection: closing the acceptor from another thread
+        // does not interrupt a synchronous accept already in flight,
+        // so without this the join below hangs forever (found by the
+        // F-11 suite — the first non-blocking start/stop exercise of
+        // this server; the CLI's blocking path exits via SIGINT and
+        // never hit it). The woken iteration sees running_ == false
+        // and exits; the dummy connection's read fails immediately.
+        try {
+            const std::string wake_host =
+                (opts_.host == "0.0.0.0" || opts_.host.empty()) ? "127.0.0.1" : opts_.host;
+            tcp::socket wake(ioc_);
+            wake.connect(tcp::endpoint{net::ip::make_address(wake_host), opts_.port});
+            wake.close();
+        } catch (...) {
+        }
+
         beast::error_code ec;
         if (acceptor_) {
             acceptor_->close(ec);
