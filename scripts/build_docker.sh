@@ -6,7 +6,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 PLATFORM="${1:-linux/amd64}"
-VERSION="${2:-4.0.0}"
+VERSION="${2:?usage: build_docker.sh <platform> <version>}"
 
 # Normalize architecture name
 case "$PLATFORM" in

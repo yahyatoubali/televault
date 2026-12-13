@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/version-4.0.3-blue?style=flat-square" alt="version">
+  <img src="https://img.shields.io/github/v/release/yahyatoubali/televault?style=flat-square&label=version" alt="version">
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license">
   <img src="https://img.shields.io/badge/C++-23-yellow?style=flat-square" alt="cpp">
   <img src="https://img.shields.io/badge/os-Linux%20%7C%20macOS-informational?style=flat-square" alt="os">
@@ -84,12 +84,13 @@ case "${OS}-${ARCH}" in
   *) echo "Unsupported platform: ${OS}-${ARCH} — build from source instead." >&2; exit 1 ;;
 esac
 
-# Download, verify checksum, and unpack
-curl -sLO "https://github.com/yahyatoubali/televault/releases/latest/download/televault-v4.0.3-${TARGET}.tar.gz"
-curl -sLO "https://github.com/yahyatoubali/televault/releases/latest/download/televault-v4.0.3-${TARGET}.tar.gz.sha256"
-sha256sum -c "televault-v4.0.3-${TARGET}.tar.gz.sha256" || shasum -a 256 -c "televault-v4.0.3-${TARGET}.tar.gz.sha256"
-tar -xzf "televault-v4.0.3-${TARGET}.tar.gz"
-cd "televault-v4.0.3-${TARGET}"
+# Download, verify checksum, and unpack (VERSION resolves to the latest release)
+VERSION="$(curl -s https://api.github.com/repos/yahyatoubali/televault/releases/latest | grep '"tag_name"' | sed 's/.*"v\([^"]*\)".*/\1/')"
+curl -sLO "https://github.com/yahyatoubali/televault/releases/latest/download/televault-v${VERSION}-${TARGET}.tar.gz"
+curl -sLO "https://github.com/yahyatoubali/televault/releases/latest/download/televault-v${VERSION}-${TARGET}.tar.gz.sha256"
+sha256sum -c "televault-v${VERSION}-${TARGET}.tar.gz.sha256" || shasum -a 256 -c "televault-v${VERSION}-${TARGET}.tar.gz.sha256"
+tar -xzf "televault-v${VERSION}-${TARGET}.tar.gz"
+cd "televault-v${VERSION}-${TARGET}"
 
 # Install to system PATH
 sudo cp televault /usr/local/bin/televault
