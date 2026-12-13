@@ -152,11 +152,13 @@ class Tui:
     def send(self, data):
         self.session.send(data)
 
-    def focus_has(self, label):
-        """True when the latest frame renders `label` reverse-video
-        (FTXUI's focused style). Reads only bytes arrived since the
-        previous pump, so a stale frame cannot false-positive."""
-        new = bytes(self.session.output[self._fed:])
+    def focus_has(self, label, since):
+        """True when bytes arrived since `since` render `label`
+        reverse-video (FTXUI's focused style). The offset is taken
+        by the caller BEFORE the keypress: pump() advances the
+        screen's own offset, so reading after a pump would see
+        nothing."""
+        new = bytes(self.session.output[since:])
         idx = new.rfind(b"\x1b[7m")
         while idx >= 0:
             window = new[idx:idx + 120]
@@ -171,9 +173,10 @@ class Tui:
         modal focus order is an FTXUI detail the driver should
         observe, not assume."""
         for _ in range(max_tabs):
+            since = len(self.session.output)
             self.send("\t")
             self.pump(0.45)
-            if self.focus_has(label):
+            if self.focus_has(label, since):
                 return True
         return False
 
@@ -234,8 +237,7 @@ def _open_upload_with_path(t, path):
     t.send("u")
     t.expect_screen("Upload & Encrypt")
     t.send(path)
-    t.pump(0.3)
-    check(path in t.screen.text(), f"path input did not take the typed path:\n{t.screen.text()}")
+    t.expect_screen(path)  # the input renders the typed path verbatim
     check(t.tab_until_focus("Start Upload"),
           f"Start Upload never took focus:\n{t.screen.text()}")
 
