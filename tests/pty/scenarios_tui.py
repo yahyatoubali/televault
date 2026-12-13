@@ -423,8 +423,17 @@ def s11_invalid_path(binary):
     # entry is created (the item count stays [5/5 items]). (Before F-25
     # this case was characterised only: a directory passed exists() and
     # reached the worker.)
-    _open_upload_with_path(t, t.workdir)
-    t.send("\r")
+    # Activation by SGR click on Start Upload: the counted-Tab
+    # route intermittently overshoots to Cancel on this modal
+    # (gate-run evidence on the verified F-25 binary: 4/5 runs
+    # closed the modal with no completion, the Cancel signature),
+    # which says nothing about F-25. The click is the stable
+    # activation signal, as in s02/s06.
+    t.send("u")
+    t.expect_screen("Upload & Encrypt")
+    t.pump(0.6)
+    type_verified(t, t.workdir)
+    t.click("Start Upload")
     t.pump(2.5)
     # Outcome form (the handler's "not a regular file" status text
     # is not reliably captured by the screen model — the same
