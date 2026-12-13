@@ -1,6 +1,8 @@
 #include "vault.hpp"
 #include "index.hpp"
 #include "journal.hpp"
+#include "pull_journal.hpp"
+#include "../util/retry.hpp"
 #include "../telegram/client.hpp"
 #include "../chunker/chunker.hpp"
 #include "../chunker/fastcdc.hpp"
@@ -588,30 +590,60 @@ public:
         }
 
         auto output = output_path.empty() ? vault_path : output_path;
-        // F-7: the pull temp is created safely (O_EXCL, 0600) in the
-        // destination directory; the flow below then follows the existing
-        // open-at-offset pattern on a file we created ourselves.
+
+        // F-19a: resume state. A previous pull of THIS file to THIS
+        // destination that stopped at the download stage left its
+        // temp file plus a PullJournal naming it. If both are
+        // present and the temp is full-size, resume into that temp:
+        // every journaled chunk region is re-hashed below and only
+        // the chunks that fail (or were never recorded) are
+        // downloaded. Anything stale — journal bound to another
+        // file, temp missing or wrong size — is discarded and the
+        // pull starts fresh.
         std::string temp_output;
-        {
+        PullJournal journal;
+        bool resuming = false;
+        if (auto prior = PullJournal::load_for(output, meta->hash, meta->metadata_message_id)) {
+            std::error_code ec;
+            auto tsize = std::filesystem::file_size(prior->temp_path(), ec);
+            if (!ec && tsize == meta->size) {
+                journal = *prior;
+                temp_output = prior->temp_path();
+                resuming = true;
+                spdlog::info("Resuming download of {} from {}", vault_path, temp_output);
+            } else {
+                std::filesystem::remove(prior->temp_path(), ec);
+                prior->remove();
+            }
+        }
+        if (!resuming) {
+            // F-7: the pull temp is created safely (O_EXCL, 0600) in
+            // the destination directory; the flow below then follows
+            // the existing open-at-offset pattern on a file we
+            // created ourselves.
             auto t = create_unique_temp_sibling(output, ".tvt_tmp.");
             if (!t) {
                 spdlog::error("Failed to create temp output file next to: {}", output);
                 return false;
             }
             temp_output = t->path.string();
-        }
+            journal = PullJournal(output, temp_output, meta->hash,
+                                  meta->metadata_message_id, meta->size);
+            journal.save();
 
-        if (cb) cb({0, meta->size, "Downloading...", 0});
+            if (cb) cb({0, meta->size, "Downloading...", 0});
 
-        // Pre-allocate temporary output file
-        if (meta->size > 0) {
-            std::ofstream f(temp_output, std::ios::binary);
-            f.seekp(meta->size - 1);
-            f.put(0);
-            if (!f) {
-                spdlog::error("Failed to pre-allocate output file: {}", temp_output);
-                std::filesystem::remove(temp_output);
-                return false;
+            // Pre-allocate temporary output file
+            if (meta->size > 0) {
+                std::ofstream f(temp_output, std::ios::binary);
+                f.seekp(meta->size - 1);
+                f.put(0);
+                if (!f) {
+                    spdlog::error("Failed to pre-allocate output file: {}", temp_output);
+                    std::filesystem::remove(temp_output);
+                    journal.remove();
+                    return false;
+                }
             }
         }
 
@@ -620,7 +652,39 @@ public:
             reinterpret_cast<const uint8_t*>(salt_str.data()), salt_str.size());
 
         uint64_t total = 0;
-        size_t total_chunks = meta->chunks.size();
+
+        // F-19a: verify any journaled regions against the temp's
+        // actual bytes. A region counts as downloaded only when
+        // its recorded offset matches the chunk's and the re-hash
+        // of the region equals the recorded hash — a tampered or
+        // stale region is simply downloaded again.
+        std::vector<size_t> todo;
+        if (resuming) {
+            std::ifstream tf(temp_output, std::ios::binary);
+            for (size_t i = 0; i < meta->chunks.size(); ++i) {
+                const auto& ci = meta->chunks[i];
+                auto region = journal.region(i);
+                bool verified = false;
+                if (region && region->offset == ci.offset && tf) {
+                    std::vector<uint8_t> bytes(region->size);
+                    tf.seekg(static_cast<std::streamoff>(region->offset));
+                    tf.read(reinterpret_cast<char*>(bytes.data()),
+                            static_cast<std::streamsize>(bytes.size()));
+                    verified = tf.good() && hash_data(bytes) == region->plain_hash;
+                }
+                if (verified) {
+                    total += region->size;
+                } else {
+                    todo.push_back(i);
+                }
+            }
+            if (todo.size() < meta->chunks.size()) {
+                spdlog::info("Resume: {} of {} chunks already downloaded and verified",
+                             meta->chunks.size() - todo.size(), meta->chunks.size());
+            }
+        } else {
+            for (size_t i = 0; i < meta->chunks.size(); ++i) todo.push_back(i);
+        }
 
         // Pipelined download: prefetch upcoming chunks asynchronously
         struct InFlightDownload {
@@ -632,22 +696,24 @@ public:
 
         std::vector<InFlightDownload> in_flight_downloads;
         constexpr size_t kMaxConcurrentDownloads = 4;
-        size_t next_prefetch_idx = 0;
+        size_t next_prefetch_pos = 0;
 
         auto prefetch_next = [&]() {
-            while (in_flight_downloads.size() < kMaxConcurrentDownloads && next_prefetch_idx < total_chunks) {
-                const auto& ci = meta->chunks[next_prefetch_idx];
+            while (in_flight_downloads.size() < kMaxConcurrentDownloads && next_prefetch_pos < todo.size()) {
+                size_t chunk_idx = todo[next_prefetch_pos];
+                const auto& ci = meta->chunks[chunk_idx];
                 int64_t chunk_channel = (ci.channel_id != 0) ? ci.channel_id : channel_id_;
                 int64_t chunk_mid = (ci.message_id != 0) ? ci.message_id : meta->metadata_message_id;
                 auto fut = tg.download_file_by_message_async(chunk_channel, chunk_mid);
-                in_flight_downloads.push_back({next_prefetch_idx, chunk_channel, chunk_mid, std::move(fut)});
-                next_prefetch_idx++;
+                in_flight_downloads.push_back({chunk_idx, chunk_channel, chunk_mid, std::move(fut)});
+                next_prefetch_pos++;
             }
         };
 
         prefetch_next();
 
-        for (size_t chunk_idx = 0; chunk_idx < total_chunks; ++chunk_idx) {
+        for (size_t todo_pos = 0; todo_pos < todo.size(); ++todo_pos) {
+            size_t chunk_idx = todo[todo_pos];
             const auto& ci = meta->chunks[chunk_idx];
             if (cb) {
                 cb({total, meta->size,
@@ -665,36 +731,63 @@ public:
             auto cur = std::move(in_flight_downloads.front());
             in_flight_downloads.erase(in_flight_downloads.begin());
 
-            if (!cur.future.get()) {
-                spdlog::error("Failed to download chunk {}", ci.index);
-                std::filesystem::remove(temp_output);
-                return false;
-            }
-
             // Keep pipeline filled
             prefetch_next();
 
-            auto msg = tg.get_message(cur.chunk_channel, cur.chunk_mid);
-            auto finfo = tg.get_file_info(msg.file_id);
-            if (!finfo || finfo->local_path.empty()) {
-                spdlog::error("Cannot locate downloaded file for chunk {}", ci.index);
-                std::filesystem::remove(temp_output);
-                return false;
+            // F-19a: the per-chunk download (the prefetched future
+            // on the first attempt, synchronous re-downloads after
+            // it) runs under the configured retry policy. Download
+            // and locate failures are retryable; the verification
+            // failures below are not — a chunk that fails its
+            // hashes fails them again on every retry.
+            std::vector<uint8_t> data;
+            {
+                bool used_future = false;
+                try {
+                    Retry retry(ConfigManager::instance().get().retry);
+                    auto rr = retry.execute([&]() -> std::vector<uint8_t> {
+                        bool ok = false;
+                        if (!used_future) {
+                            used_future = true;
+                            ok = cur.future.get();
+                        } else {
+                            ok = tg.download_file_by_message(cur.chunk_channel, cur.chunk_mid);
+                        }
+                        if (!ok) throw std::runtime_error("chunk download failed");
+                        auto msg = tg.get_message(cur.chunk_channel, cur.chunk_mid);
+                        auto finfo = tg.get_file_info(msg.file_id);
+                        if (!finfo || finfo->local_path.empty()) {
+                            throw std::runtime_error("cannot locate downloaded chunk file");
+                        }
+                        std::ifstream f(finfo->local_path, std::ios::binary | std::ios::ate);
+                        if (!f) throw std::runtime_error("cannot open downloaded chunk file");
+                        auto fsize = f.tellg();
+                        f.seekg(0);
+                        std::vector<uint8_t> bytes(fsize);
+                        f.read(reinterpret_cast<char*>(bytes.data()), fsize);
+                        if (f.bad()) throw std::runtime_error("short read on downloaded chunk file");
+                        return bytes;
+                    });
+                    data = std::move(rr.value);
+                } catch (const std::exception& e) {
+                    spdlog::error("Failed to download chunk {} after retries: {}", ci.index, e.what());
+                    // Download-stage failure: the temp and journal
+                    // stay in place, so a re-run of the same pull
+                    // resumes where this one stopped.
+                    return false;
+                }
             }
-
-            std::ifstream f(finfo->local_path, std::ios::binary | std::ios::ate);
-            auto fsize = f.tellg();
-            f.seekg(0);
-            std::vector<uint8_t> data(fsize);
-            f.read(reinterpret_cast<char*>(data.data()), fsize);
-            f.close();
 
             // Verify + decrypt + decompress + verify (F-12: the shared
             // helper — same checks, same order, same failure handling
             // as this block always had).
             auto decoded = decode_chunk_verified(*meta, ci, opts, fallback_salt, std::move(data));
             if (!decoded) {
+                // Corruption is not resumable state: drop the temp
+                // and the journal, exactly as pull has always
+                // dropped the temp on a verification failure.
                 std::filesystem::remove(temp_output);
+                journal.remove();
                 return false;
             }
             data = std::move(*decoded);
@@ -706,6 +799,11 @@ public:
                 out.write(reinterpret_cast<const char*>(data.data()), data.size());
             }
             total += data.size();
+
+            // F-19a: journal the completed region before moving
+            // on, so a stop after this chunk resumes after it.
+            journal.record_chunk(chunk_idx, ci.offset, data.size(), hash_data(data));
+            journal.save();
 
             if (cb) {
                 cb({total, meta->size,
@@ -722,21 +820,27 @@ public:
                 spdlog::error("File hash mismatch — download may be corrupted: computed {} != expected {}",
                               final_hash, meta->hash);
                 std::filesystem::remove(temp_output);
+                journal.remove();
                 return false;
             }
         }
 
-        // Atomically replace target destination
+        // Atomically replace target destination. The journal is
+        // removed exactly when the commit lands; if the commit
+        // itself fails, temp + journal stay — every chunk is
+        // already verified, so a re-run goes straight to commit.
         std::error_code ec;
         std::filesystem::rename(temp_output, output, ec);
         if (ec) {
-            std::filesystem::copy_file(temp_output, output, std::filesystem::copy_options::overwrite_existing, ec);
-            std::filesystem::remove(temp_output);
-            if (ec) {
-                spdlog::error("Failed to commit downloaded file: {}", ec.message());
+            std::error_code cec;
+            std::filesystem::copy_file(temp_output, output, std::filesystem::copy_options::overwrite_existing, cec);
+            if (cec) {
+                spdlog::error("Failed to commit downloaded file: {}", cec.message());
                 return false;
             }
+            std::filesystem::remove(temp_output);
         }
+        journal.remove();
 
         if (cb) cb({meta->size, meta->size, "Complete", 0});
         spdlog::info("Downloaded {} (verified)", output);

@@ -20,6 +20,7 @@ set(CORE_SOURCES
     preview/preview.cpp
     gc/gc.cpp
     core/journal.cpp
+    core/pull_journal.cpp
     schedule/schedule.cpp
     schedule/systemd.cpp
     telegram/qr.cpp
@@ -46,6 +47,7 @@ set(CORE_HEADERS
     preview/preview.hpp
     gc/gc.hpp
     core/journal.hpp
+    core/pull_journal.hpp
     schedule/schedule.hpp
     schedule/systemd.hpp
     telegram/qr.hpp
