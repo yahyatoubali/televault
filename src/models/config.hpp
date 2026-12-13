@@ -32,9 +32,14 @@ inline void from_json(const nlohmann::json& j, RetryConfig& r) {
     if (j.contains("retry_delay") && !j["retry_delay"].is_null()) r.retry_delay = j["retry_delay"].get<double>();
 }
 
+// F-8: the ONE literal for the low-resource chunk size. The chunker
+// header's LOW_RESOURCE_CHUNK_SIZE aliases this, so the two can never
+// drift apart again.
+inline constexpr uint64_t kDefaultLowResourceChunkSize = 32 * 1024 * 1024;
+
 struct LowResourceConfig {
     bool enabled{false};
-    uint64_t chunk_size{32 * 1024 * 1024};
+    uint64_t chunk_size{kDefaultLowResourceChunkSize};
     int parallel_uploads{2};
     int parallel_downloads{2};
     int hasher_threads{1};

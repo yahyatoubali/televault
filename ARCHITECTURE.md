@@ -126,7 +126,7 @@ If the local cache or the pinned message pointer is ever lost:
 Original Plaintext File
      │
      ▼
-Multi-Threaded Chunker (Default: 100 MB slices; Low-resource: 32 MB)
+Multi-Threaded Chunker (chunk size from config: 256 MB default; low-resource: 32 MB)
      │
      ▼
 Blake3 Plaintext Hash (ci.original_hash)

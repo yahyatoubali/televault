@@ -7,7 +7,17 @@ function(add_tv_test NAME)
 endfunction()
 
 add_tv_test(test_tempfile)
+add_tv_test(test_chunk_config)
 add_tv_test(test_models)
+
+# F-8 behavioural suite: needs F-13(a)'s FakeTransport + seam, so it
+# registers only where both branches are present.
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/fake_transport.hpp)
+    add_executable(test_chunk_push_pull test_chunk_push_pull.cpp)
+    target_include_directories(test_chunk_push_pull PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(test_chunk_push_pull PRIVATE tv_app tv_core GTest::gtest_main pthread)
+    add_test(NAME test_chunk_push_pull COMMAND test_chunk_push_pull)
+endif()
 add_tv_test(test_retry)
 add_tv_test(test_crypto)
 add_tv_test(test_compression)
