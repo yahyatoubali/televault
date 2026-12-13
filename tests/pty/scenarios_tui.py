@@ -289,6 +289,55 @@ def _open_upload_with_path(t, path):
     t.pump(0.3)
 
 
+def wait_focus(t, label, timeout=6.0):
+    """Verify-then-act (F-29 discipline): wait until the app's own
+    frames render `label` inverted (SGR-7 — the focused element)
+    in output that arrived after this call began. The new-output
+    restriction is the 80e0870 lesson: leftover frames from a
+    previous modal must not satisfy the check. Returns True if
+    the focus render was observed."""
+    needle = label.encode()
+    start = len(t.session.output)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        new = bytes(t.session.output[start:])
+        idx = new.find(b"\x1b[7m")
+        while idx != -1:
+            if needle in new[idx:idx + 80]:
+                return True
+            idx = new.find(b"\x1b[7m", idx + 1)
+        t.pump(0.25)
+    return False
+
+
+def activate_button_verified(t, label):
+    """Activate a modal button by keyboard, only once its focus
+    render is observed in the app's frames; then Enter. If focus
+    never reaches the button, fail AT that point — not at a
+    downstream expect (the F-28/F-29 grading lesson)."""
+    if not wait_focus(t, label):
+        raise PtyFailure(
+            f"focus never reached {label!r} (verify-then-act)")
+    t.send("\r")
+
+
+def tabs_to_button_verified(t, label, max_tabs=8):
+    """Advance focus with Tab until the named button renders
+    focused, checking new output after each Tab; then leave the
+    activation to the caller. For routes that used to count Tabs
+    blind: the upload modal's traversal intermittently stalls
+    (F-29), and a stall must fail here, attributed, instead of
+    surfacing as a downstream timeout."""
+    if wait_focus(t, label, timeout=0.5):
+        return
+    for _ in range(max_tabs):
+        t.send("\t")
+        if wait_focus(t, label, timeout=1.5):
+            return
+    raise PtyFailure(
+        f"focus traversal never reached {label!r} (F-29 stall)")
+
+
 def s04_upload(binary):
     t = Tui(binary)
     t.expect_screen("[5/5 items]")
@@ -415,13 +464,17 @@ def s06_trash_lifecycle(binary):
     name = t.selected_name()
     check(name, "no selected file in the inspector")
     # Trash it (demo semantics: flagged, not erased; count stays
-    # [5/5]). Confirm is activated by SGR click: the button label
-    # is short and the click route is the stable grading signal
-    # for this modal (see s02's note on counted Tabs).
+    # [5/5]). Confirm is activated by verified keyboard route
+    # (verify-then-act, F-29 calibration): the SGR click's
+    # coordinates come from the screen model, whose geometry for
+    # these modals proved unreliable (the purge Confirm in
+    # particular never activated by click in 8/8 graded runs,
+    # while the product completes the lifecycle by keyboard —
+    # tmux ground truth, F-28 re-run pack).
     t.pump(0.8)  # main view settles before the first keypress
     t.send("x")
     t.expect_screen("Move to Trash")
-    t.click("Confirm")
+    activate_button_verified(t, "Confirm")
     t.pump(0.8)
     # The status line is not reliably captured by the screen
     # model; grade on membership: the file must now be listed in
@@ -439,7 +492,7 @@ def s06_trash_lifecycle(binary):
     # Trash it again from the Files view...
     t.send("x")
     t.expect_screen("Move to Trash")
-    t.click("Confirm")
+    activate_button_verified(t, "Confirm")
     t.pump(0.8)
     # ...then purge permanently from the Trash view (erase -> [4/4]).
     t.send("2")
@@ -449,7 +502,7 @@ def s06_trash_lifecycle(binary):
     t.pump(0.3)
     t.send("x")
     t.expect_screen("Permanently delete")
-    t.click("Confirm")
+    activate_button_verified(t, "Confirm")
     t.expect_screen("[4/4 items]")
     check(name not in t.screen.text(), f"purged file {name} still rendered")
     t.quit()
@@ -508,17 +561,27 @@ def s11_invalid_path(binary):
     # entry is created (the item count stays [5/5 items]). (Before F-25
     # this case was characterised only: a directory passed exists() and
     # reached the worker.)
-    # Activation by SGR click on Start Upload: the counted-Tab
-    # route intermittently overshoots to Cancel on this modal
-    # (gate-run evidence on the verified F-25 binary: 4/5 runs
-    # closed the modal with no completion, the Cancel signature),
-    # which says nothing about F-25. The click is the stable
-    # activation signal, as in s02/s06.
+    # Activation history on this case: the blind counted-Tab
+    # route intermittently overshot to Cancel (gate-run evidence
+    # on the verified F-25 binary: 4/5 runs closed the modal with
+    # no completion, the Cancel signature); the SGR click that
+    # replaced it dismissed the modal without invoking the
+    # handler in the F-28 re-run. The route below is the third
+    # form: verified traversal (tabs_to_button_verified), which
+    # stops the moment Start Upload renders focused — it can
+    # neither overshoot blindly nor click a stale coordinate.
     t.send("u")
     t.expect_screen("Upload & Encrypt")
     t.pump(0.6)
     type_verified(t, t.workdir)
-    t.click("Start Upload")
+    # Verified keyboard activation (F-29 calibration): the SGR
+    # click on Start Upload dismissed this modal without invoking
+    # the handler in the re-run (no error render, no upload — the
+    # F-25 guard was never exercised). Traverse with focus
+    # verification, then Enter: the handler is actually reached,
+    # or the failure is an attributed F-29 traversal stall.
+    tabs_to_button_verified(t, "Start Upload")
+    t.send("\r")
     t.pump(2.5)
     # Outcome form (the handler's "not a regular file" status text
     # is not reliably captured by the screen model — the same
