@@ -310,7 +310,6 @@ namespace {
         }
         print_error("Too many mismatched attempts");
         return {};
-    return 0;
     }
 
     int cmd_push(AppContext& ctx, const std::string& path, const std::string& password,
@@ -1626,21 +1625,21 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     auto* login = app.add_subcommand("login", "Authenticate with Telegram");
     auto login_qr = std::make_shared<bool>(false);
     login->add_flag("--qr", *login_qr, "Log in by scanning a QR code (no SMS code needed)");
-    login->callback([&ctx, login_qr]() { result_out = cmd_login(ctx, *login_qr); });
+    login->callback([&ctx, login_qr, &result_out]() { result_out = cmd_login(ctx, *login_qr); });
 
     auto* logout = app.add_subcommand("logout", "Clear stored session");
-    logout->callback([&ctx]() { result_out = cmd_logout(ctx); });
+    logout->callback([&ctx, &result_out]() { result_out = cmd_logout(ctx); });
 
     auto* setup = app.add_subcommand("setup", "Configure storage channel");
-    setup->callback([&ctx]() { result_out = cmd_setup(ctx); });
+    setup->callback([&ctx, &result_out]() { result_out = cmd_setup(ctx); });
 
     auto* channel = app.add_subcommand("channel", "Show current channel info");
-    channel->callback([&ctx]() { result_out = cmd_channel(ctx); });
+    channel->callback([&ctx, &result_out]() { result_out = cmd_channel(ctx); });
 
     auto whoami_json = std::make_shared<bool>(false);
     auto* whoami = app.add_subcommand("whoami", "Show Telegram account info");
     whoami->add_flag("--json", *whoami_json, "JSON output");
-    whoami->callback([&ctx, whoami_json]() { result_out = cmd_whoami(ctx, *whoami_json); });
+    whoami->callback([&ctx, whoami_json, &result_out]() { result_out = cmd_whoami(ctx, *whoami_json); });
 
     // ── File operation subcommands ────────────────────────────────────
     struct PushArgs {
@@ -1663,7 +1662,7 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     push->add_flag("--no-encryption", push_args->no_encryption, "Disable encryption");
     push->add_flag("--delta", push_args->delta, "Client-side delta sync (reuse unchanged chunks)");
     push->add_option("--shards", push_args->shards, "Additional storage channel IDs for RAID-0 striping");
-    push->callback([&ctx, push_args]() {
+    push->callback([&ctx, push_args, &result_out]() {
         result_out = cmd_push(ctx, push_args->path, push_args->password, push_args->recursive,
                  push_args->resume, push_args->low, push_args->no_encryption,
                  push_args->delta, push_args->shards);
@@ -1683,7 +1682,7 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     pull->add_option("-p,--password", pull_args->password, "Decryption password (or set TELEVAULT_PASSWORD)");
     pull->add_flag("--resume", pull_args->resume, "Resume interrupted download");
     pull->add_flag("--low-resource", pull_args->low, "Low-resource mode");
-    pull->callback([&ctx, pull_args]() {
+    pull->callback([&ctx, pull_args, &result_out]() {
         result_out = cmd_pull(ctx, pull_args->path, pull_args->output, pull_args->password,
                  pull_args->resume, pull_args->low);
     });
@@ -1698,7 +1697,7 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     ls->add_flag("--json", ls_args->json, "JSON output");
     ls->add_flag("-w,--wide", ls_args->wide, "Disable name truncation");
     ls->add_option("--sort", ls_args->sort, "Sort field (name, size)");
-    ls->callback([&ctx, ls_args]() { result_out = cmd_ls(ctx, ls_args->json, ls_args->sort, ls_args->wide); });
+    ls->callback([&ctx, ls_args, &result_out]() { result_out = cmd_ls(ctx, ls_args->json, ls_args->sort, ls_args->wide); });
 
     struct CatArgs {
         std::string path;
@@ -1708,7 +1707,7 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     auto* cat = app.add_subcommand("cat", "Stream file to stdout");
     cat->add_option("path", cat_args->path, "File path in vault")->required();
     cat->add_option("-p,--password", cat_args->password, "Decryption password (or set TELEVAULT_PASSWORD)");
-    cat->callback([&ctx, cat_args]() { result_out = cmd_cat(ctx, cat_args->path, cat_args->password); });
+    cat->callback([&ctx, cat_args, &result_out]() { result_out = cmd_cat(ctx, cat_args->path, cat_args->password); });
 
     struct FindArgs {
         std::string query;
@@ -1725,7 +1724,7 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     find->add_option("-e,--ext", find_args->ext, "Filter by file extension (e.g. .mp4 or mp4)");
     find->add_option("--min-size", find_args->min_size, "Filter by minimum file size in bytes");
     find->add_option("--max-size", find_args->max_size, "Filter by maximum file size in bytes");
-    find->callback([&ctx, find_args]() {
+    find->callback([&ctx, find_args, &result_out]() {
         result_out = cmd_find(ctx, find_args->query, find_args->json, find_args->ext, find_args->min_size, find_args->max_size);
     });
 
@@ -1740,7 +1739,7 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     stream->add_option("path", stream_args->path, "File path in vault to stream")->required();
     stream->add_option("--port", stream_args->port, "HTTP port (default: 8080)");
     stream->add_option("-p,--password", stream_args->password, "Decryption password (or set TELEVAULT_PASSWORD)");
-    stream->callback([&ctx, stream_args]() {
+    stream->callback([&ctx, stream_args, &result_out]() {
         result_out = cmd_stream(ctx, stream_args->path, stream_args->port, stream_args->password);
     });
 
@@ -1751,12 +1750,12 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     auto comp_args = std::make_shared<CompletionArgs>();
     auto* completion = app.add_subcommand("completion", "Generate shell autocompletion script (bash, zsh, fish)");
     completion->add_option("shell", comp_args->shell, "Shell type: bash, zsh, fish")->check(CLI::IsMember({"bash", "zsh", "fish"}));
-    completion->callback([comp_args]() {
+    completion->callback([comp_args, &result_out]() {
         result_out = cmd_completion(comp_args->shell);
     });
 
     auto* complete_files = app.add_subcommand("__complete_files", "")->group("");
-    complete_files->callback([&ctx]() {
+    complete_files->callback([&ctx, &result_out]() {
         result_out = cmd_complete_files(ctx);
     });
 
@@ -1768,12 +1767,12 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     auto* info = app.add_subcommand("info", "Detailed file info");
     info->add_option("path", info_args->path, "File path in vault")->required();
     info->add_flag("--json", info_args->json, "JSON output");
-    info->callback([&ctx, info_args]() { result_out = cmd_info(ctx, info_args->path, info_args->json); });
+    info->callback([&ctx, info_args, &result_out]() { result_out = cmd_info(ctx, info_args->path, info_args->json); });
 
     auto stat_json = std::make_shared<bool>(false);
     auto* stat = app.add_subcommand("stat", "Vault statistics");
     stat->add_flag("--json", *stat_json, "JSON output");
-    stat->callback([&ctx, stat_json]() { result_out = cmd_stat(ctx, *stat_json); });
+    stat->callback([&ctx, stat_json, &result_out]() { result_out = cmd_stat(ctx, *stat_json); });
 
     struct RmArgs {
         std::string path;
@@ -1783,18 +1782,18 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     auto* rm = app.add_subcommand("rm", "Delete a file");
     rm->add_option("path", rm_args->path, "File path in vault")->required();
     rm->add_flag("--purge", rm_args->purge, "Permanently delete file instead of moving to trash");
-    rm->callback([&ctx, rm_args]() { result_out = cmd_rm(ctx, rm_args->path, rm_args->purge); });
+    rm->callback([&ctx, rm_args, &result_out]() { result_out = cmd_rm(ctx, rm_args->path, rm_args->purge); });
 
     auto verify_path = std::make_shared<std::string>();
     auto* verify_cmd = app.add_subcommand("verify", "Verify file integrity");
     verify_cmd->add_option("path", *verify_path, "File path in vault")->required();
-    verify_cmd->callback([&ctx, verify_path]() { result_out = cmd_verify(ctx, *verify_path); });
+    verify_cmd->callback([&ctx, verify_path, &result_out]() { result_out = cmd_verify(ctx, *verify_path); });
 
     auto* recover = app.add_subcommand("recover", "Reconstruct vault index from channel history");
-    recover->callback([&ctx]() { result_out = cmd_recover(ctx); });
+    recover->callback([&ctx, &result_out]() { result_out = cmd_recover(ctx); });
 
     auto* sync_cmd = app.add_subcommand("sync", "Synchronize vault index across multiple machines");
-    sync_cmd->callback([&ctx]() { result_out = cmd_sync(ctx); });
+    sync_cmd->callback([&ctx, &result_out]() { result_out = cmd_sync(ctx); });
 
     // ── GC ────────────────────────────────────────────────────────────
     struct GcArgs {
@@ -1805,16 +1804,16 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     auto* gc = app.add_subcommand("gc", "Garbage collection");
     gc->add_flag("--force", gc_args->force, "Actually delete orphans");
     gc->add_flag("--clean-partials", gc_args->clean, "Clean partial uploads");
-    gc->callback([&ctx, gc_args]() { result_out = cmd_gc(ctx, gc_args->force, gc_args->clean); });
+    gc->callback([&ctx, gc_args, &result_out]() { result_out = cmd_gc(ctx, gc_args->force, gc_args->clean); });
 
     // ── TUI & GUI ─────────────────────────────────────────────────────
     auto* tui = app.add_subcommand("tui", "Launch terminal UI");
     auto tui_demo = std::make_shared<bool>(false);
     tui->add_flag("--demo", *tui_demo, "Launch in offline demo mode with sample files");
-    tui->callback([&ctx, tui_demo]() { result_out = cmd_tui(ctx, *tui_demo); });
+    tui->callback([&ctx, tui_demo, &result_out]() { result_out = cmd_tui(ctx, *tui_demo); });
 
     auto* gui = app.add_subcommand("gui", "Launch desktop GUI application");
-    gui->callback([]() { result_out = cmd_gui(); });
+    gui->callback([&result_out]() { result_out = cmd_gui(); });
 
     // ── Preview ───────────────────────────────────────────────────────
     struct PreviewArgs {
@@ -1825,7 +1824,7 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     auto* preview = app.add_subcommand("preview", "Preview a file");
     preview->add_option("path", prev_args->path, "File path in vault or local file")->required();
     preview->add_option("-p,--password", prev_args->password, "Decryption password (or set TELEVAULT_PASSWORD)");
-    preview->callback([&ctx, prev_args]() { result_out = cmd_preview(ctx, prev_args->path, prev_args->password); });
+    preview->callback([&ctx, prev_args, &result_out]() { result_out = cmd_preview(ctx, prev_args->path, prev_args->password); });
 
     // ── Advanced subcommands ──────────────────────────────────────────
     struct MountArgs {
@@ -1840,7 +1839,7 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     mount->add_option("-p,--password", mount_args->password, "Decryption password");
     mount->add_option("--cache-size", mount_args->cache_mb, "Chunk cache size in MB (default: 256)");
     mount->add_flag("--read-only", mount_args->read_only, "Mount as read-only (default: true)");
-    mount->callback([&ctx, mount_args]() {
+    mount->callback([&ctx, mount_args, &result_out]() {
         result_out = cmd_mount(ctx, mount_args->mountpoint, mount_args->password, mount_args->cache_mb, mount_args->read_only);
     });
 
@@ -1856,7 +1855,7 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     serve->add_option("-p,--port", serve_args->port, "Port number (default: 8080)");
     serve->add_option("--password", serve_args->password, "Decryption password");
     serve->add_flag("--read-only", serve_args->read_only, "Read only mode (default: true)");
-    serve->callback([&ctx, serve_args]() {
+    serve->callback([&ctx, serve_args, &result_out]() {
         result_out = cmd_serve(ctx, serve_args->host, serve_args->port, serve_args->password, serve_args->read_only);
     });
 
@@ -1870,7 +1869,7 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     s3->add_option("-H,--host", s3_args->host, "Host address (default: 0.0.0.0)");
     s3->add_option("-p,--port", s3_args->port, "Port number (default: 9000)");
     s3->add_option("--password", s3_args->password, "Encryption/decryption password");
-    s3->callback([&ctx, s3_args]() {
+    s3->callback([&ctx, s3_args, &result_out]() {
         result_out = cmd_serve_s3(ctx, s3_args->host, s3_args->port, s3_args->password);
     });
 
@@ -1890,7 +1889,7 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     share->add_option("--expires", share_args->expires, "Link expiration time (e.g. 1h, 30m, 24h, 0 for never)");
     share->add_option("--pin", share_args->pin, "Optional PIN code protection");
     share->add_option("-p,--password", share_args->password, "Decryption password");
-    share->callback([&ctx, share_args]() {
+    share->callback([&ctx, share_args, &result_out]() {
         result_out = cmd_share(ctx, share_args->path, share_args->host, share_args->port, share_args->expires, share_args->pin, share_args->password);
     });
 
@@ -1898,9 +1897,9 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     auto trash_json = std::make_shared<bool>(false);
     auto* trash_list = trash->add_subcommand("list", "List files in trash");
     trash_list->add_flag("--json", *trash_json, "JSON output");
-    trash_list->callback([&ctx, trash_json]() { result_out = cmd_trash_list(ctx, *trash_json); });
+    trash_list->callback([&ctx, trash_json, &result_out]() { result_out = cmd_trash_list(ctx, *trash_json); });
     auto* trash_empty = trash->add_subcommand("empty", "Permanently remove all files in trash");
-    trash_empty->callback([&ctx]() { result_out = cmd_trash_empty(ctx); });
+    trash_empty->callback([&ctx, &result_out]() { result_out = cmd_trash_empty(ctx); });
     // NOTE: no group-level callback here on purpose — CLI11 also runs the
     // parent callback when a subcommand matches, which printed the trash
     // table twice for `tvt trash list`.
@@ -1908,12 +1907,12 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     auto restore_path = std::make_shared<std::string>();
     auto* restore = app.add_subcommand("restore", "Restore file from encrypted trash");
     restore->add_option("path", *restore_path, "File path to restore")->required();
-    restore->callback([&ctx, restore_path]() { result_out = cmd_restore(ctx, *restore_path); });
+    restore->callback([&ctx, restore_path, &result_out]() { result_out = cmd_restore(ctx, *restore_path); });
 
     auto versions_path = std::make_shared<std::string>();
     auto* versions = app.add_subcommand("versions", "List file version history");
     versions->add_option("path", *versions_path, "File path in vault")->required();
-    versions->callback([&ctx, versions_path]() { result_out = cmd_versions(ctx, *versions_path); });
+    versions->callback([&ctx, versions_path, &result_out]() { result_out = cmd_versions(ctx, *versions_path); });
 
     auto* backup = app.add_subcommand("backup", "Snapshot backup management");
     backup->require_subcommand(1);
@@ -1930,12 +1929,12 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     bk_create->add_option("-n,--name", bc_args->name, "Snapshot name");
     bk_create->add_option("-p,--password", bc_args->password, "Encryption password (or set TELEVAULT_PASSWORD)");
     bk_create->add_flag("--incremental", bc_args->incremental, "Incremental snapshot");
-    bk_create->callback([&ctx, bc_args]() {
+    bk_create->callback([&ctx, bc_args, &result_out]() {
         result_out = cmd_backup_create(ctx, bc_args->paths, bc_args->name, bc_args->password, bc_args->incremental);
     });
 
     auto* bk_list = backup->add_subcommand("list", "List snapshots");
-    bk_list->callback([&ctx]() { result_out = cmd_backup_list(ctx); });
+    bk_list->callback([&ctx, &result_out]() { result_out = cmd_backup_list(ctx); });
 
     struct BackupRestoreArgs {
         std::string id;
@@ -1947,7 +1946,7 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     bk_restore->add_option("id", br_args->id, "Snapshot ID")->required();
     bk_restore->add_option("-o,--output", br_args->output, "Output directory (default: current directory)");
     bk_restore->add_option("-p,--password", br_args->password, "Decryption password (or set TELEVAULT_PASSWORD)");
-    bk_restore->callback([&ctx, br_args]() {
+    bk_restore->callback([&ctx, br_args, &result_out]() {
         result_out = cmd_backup_restore(ctx, br_args->id, br_args->output, br_args->password);
     });
 
@@ -1961,7 +1960,7 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     bk_prune->add_option("--keep-daily", bp_args->daily, "Keep daily snapshots (default: 7)");
     bk_prune->add_option("--keep-weekly", bp_args->weekly, "Keep weekly snapshots (default: 4)");
     bk_prune->add_option("--keep-monthly", bp_args->monthly, "Keep monthly snapshots (default: 6)");
-    bk_prune->callback([&ctx, bp_args]() {
+    bk_prune->callback([&ctx, bp_args, &result_out]() {
         result_out = cmd_backup_prune(ctx, bp_args->daily, bp_args->weekly, bp_args->monthly);
     });
 
@@ -1972,7 +1971,7 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     auto* bk_del = backup->add_subcommand("delete", "Delete a snapshot");
     bk_del->alias("rm");
     bk_del->add_option("id", bd_args->id, "Snapshot ID")->required();
-    bk_del->callback([&ctx, bd_args]() { result_out = cmd_backup_delete(ctx, bd_args->id); });
+    bk_del->callback([&ctx, bd_args, &result_out]() { result_out = cmd_backup_delete(ctx, bd_args->id); });
 
     auto* schedule = app.add_subcommand("schedule", "Backup scheduling");
     schedule->require_subcommand(1);
@@ -1997,34 +1996,34 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     sc_create->add_flag("--full", sc_args->full, "Full snapshots instead of incremental");
     sc_create->add_option("--exclude", sc_args->excludes, "Exclude pattern (repeatable)");
     sc_create->add_flag("--no-install", sc_args->no_install, "Only save the schedule, do not install the timer");
-    sc_create->callback([&ctx, sc_args]() {
+    sc_create->callback([&ctx, sc_args, &result_out]() {
         result_out = cmd_schedule_create(ctx, sc_args->name, sc_args->path, sc_args->interval,
                             sc_args->password, !sc_args->full, sc_args->excludes,
                             !sc_args->no_install);
     });
 
     auto* sc_list = schedule->add_subcommand("list", "List schedules");
-    sc_list->callback([&ctx]() { result_out = cmd_schedule_list(ctx); });
+    sc_list->callback([&ctx, &result_out]() { result_out = cmd_schedule_list(ctx); });
 
     auto sc_name = std::make_shared<std::string>();
     auto* sc_run = schedule->add_subcommand("run", "Run a schedule now");
     sc_run->add_option("name", *sc_name, "Schedule name")->required();
-    sc_run->callback([&ctx, sc_name]() { result_out = cmd_schedule_run(ctx, *sc_name); });
+    sc_run->callback([&ctx, sc_name, &result_out]() { result_out = cmd_schedule_run(ctx, *sc_name); });
 
     auto sc_rm = std::make_shared<std::string>();
     auto* sc_remove = schedule->add_subcommand("remove", "Delete a schedule");
     sc_remove->add_option("name", *sc_rm, "Schedule name")->required();
-    sc_remove->callback([&ctx, sc_rm]() { result_out = cmd_schedule_remove(ctx, *sc_rm); });
+    sc_remove->callback([&ctx, sc_rm, &result_out]() { result_out = cmd_schedule_remove(ctx, *sc_rm); });
 
     auto sc_in = std::make_shared<std::string>();
     auto* sc_install = schedule->add_subcommand("install", "Install systemd timer (or show cron line)");
     sc_install->add_option("name", *sc_in, "Schedule name")->required();
-    sc_install->callback([&ctx, sc_in]() { result_out = cmd_schedule_install(ctx, *sc_in); });
+    sc_install->callback([&ctx, sc_in, &result_out]() { result_out = cmd_schedule_install(ctx, *sc_in); });
 
     auto sc_un = std::make_shared<std::string>();
     auto* sc_uninstall = schedule->add_subcommand("uninstall", "Remove systemd timer");
     sc_uninstall->add_option("name", *sc_un, "Schedule name")->required();
-    sc_uninstall->callback([&ctx, sc_un]() { result_out = cmd_schedule_uninstall(ctx, *sc_un); });
+    sc_uninstall->callback([&ctx, sc_un, &result_out]() { result_out = cmd_schedule_uninstall(ctx, *sc_un); });
 
     struct WatchArgs {
         std::string dir;
@@ -2036,7 +2035,7 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     watch->add_option("dir", watch_args->dir, "Directory to watch")->required();
     watch->add_option("-p,--password", watch_args->password, "Encryption password (or set TELEVAULT_PASSWORD)");
     watch->add_option("--exclude", watch_args->exclusions, "Patterns to exclude from watching");
-    watch->callback([&ctx, watch_args]() {
+    watch->callback([&ctx, watch_args, &result_out]() {
         result_out = cmd_watch(ctx, watch_args->dir, watch_args->password, watch_args->exclusions);
     });
 }
