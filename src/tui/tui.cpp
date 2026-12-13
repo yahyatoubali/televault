@@ -1359,6 +1359,15 @@ public:
             upload_state_.set_status("");
             upload_state_.running = false;
             modal_mode_ = ModalUpload;
+            // F-28: restore the first-open focus state on EVERY
+            // open. The modal containers are built once; without
+            // this, a reopen inherits the previous session's
+            // active child (the button row, where activation
+            // happened) and the path input never receives
+            // keystrokes — the second modal is silently
+            // untypeable until clicked into (QA discrimination,
+            // plan-fix F-28).
+            upload_input_path->TakeFocus();
         });
         auto btn_download_act = Button("⬇  Download (d)", [&] {
             auto* selected = get_selected_file();
@@ -1369,6 +1378,7 @@ public:
                 download_state_.set_status("");
                 download_state_.running = false;
                 modal_mode_ = ModalDownload;
+                download_input_dest->TakeFocus();  // F-28: see btn_upload_act
             } else {
                 status_message_ = "Select a file to download";
             }
@@ -1381,12 +1391,16 @@ public:
                 delete_target_name = selected->name;
                 delete_permanent = (current_tab_ == ViewTabTrash);
                 modal_mode_ = ModalDeleteConfirm;
+                btn_delete_confirm->TakeFocus();  // F-28: first-open state
             } else {
                 status_message_ = "Select a file to delete";
             }
         });
         auto btn_sync_act = Button("↻  Sync (F5)", handle_sync);
-        auto btn_auth_act = Button("🔑  Auth / Account (a)", [&] { modal_mode_ = ModalAuth; });
+        auto btn_auth_act = Button("🔑  Auth / Account (a)", [&] {
+            modal_mode_ = ModalAuth;
+            auth_input_phone->TakeFocus();  // F-28: first-open state
+        });
         auto btn_help_act = Button("?  Help (?)", [&] { modal_mode_ = ModalHelp; });
         auto btn_quit_act = Button("⏻  Quit (q)", [&] { screen.Exit(); });
 
@@ -1830,6 +1844,7 @@ public:
             }
             if (event == Event::Character('a') || event == Event::Character('A')) {
                 modal_mode_ = ModalAuth;
+                auth_input_phone->TakeFocus();  // F-28: first-open state
                 return true;
             }
             if (event == Event::Character('/')) {
@@ -1889,6 +1904,7 @@ public:
                     upload_state_.set_status("");
                     upload_state_.running = false;
                     modal_mode_ = ModalUpload;
+                    upload_input_path->TakeFocus();  // F-28: see btn_upload_act
                     return true;
                 }
                 if (event == Event::Character('d') || event == Event::Character('D')) {
@@ -1900,6 +1916,7 @@ public:
                         download_state_.set_status("");
                         download_state_.running = false;
                         modal_mode_ = ModalDownload;
+                        download_input_dest->TakeFocus();  // F-28: see btn_upload_act
                     } else {
                         status_message_ = "Select a file to download";
                     }
@@ -1911,6 +1928,7 @@ public:
                         delete_target_name = selected->name;
                         delete_permanent = (current_tab_ == ViewTabTrash);
                         modal_mode_ = ModalDeleteConfirm;
+                        btn_delete_confirm->TakeFocus();  // F-28: first-open state
                     }
                     return true;
                 }
