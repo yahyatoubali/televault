@@ -41,6 +41,11 @@ struct ChunkFixture {
         ConfigManager::instance().set(cfg);
         fake.set_channel(cfg.channel_id);
         vault = std::make_unique<TeleVault>(fake);
+        // Production flow (the CLI) initializes the vault — loading
+        // the index — before any push; without it push dereferences
+        // a null index manager (gate-build segfault in
+        // find_existing_chunk, this run).
+        EXPECT_TRUE(vault->initialize(cfg.channel_id));
     }
     ~ChunkFixture() { fs::remove_all(root); }
 
