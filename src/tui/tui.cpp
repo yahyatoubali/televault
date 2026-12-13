@@ -2,6 +2,10 @@
 #include "../core/vault.hpp"
 #include "../core/app_context.hpp"
 #include "../util/format.hpp"
+#include "../util/tempfile.hpp"
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 #include "../webdav/stream_server.hpp"
 #include "../webdav/share_server.hpp"
 #include "../preview/preview.hpp"
@@ -1084,21 +1088,44 @@ public:
                 std::error_code ec;
                 auto temp_dir = std::filesystem::temp_directory_path(ec) / "televault_open";
                 std::filesystem::create_directories(temp_dir, ec);
-                auto local_temp = temp_dir / fname;
+#ifndef _WIN32
+                // F-7: decrypted files land here — the dir is 0700.
+                struct stat st {};
+                if (::stat(temp_dir.c_str(), &st) == 0 && (st.st_mode & 0077) != 0) {
+                    ::chmod(temp_dir.c_str(), 0700);
+                }
+#endif
+                // F-7: a fresh safe temp per open (CSPRNG name, O_EXCL,
+                // 0600) — the old code dropped the decrypted file at a
+                // fixed predictable path, reused it if present, and never
+                // cleaned it. Leftovers are swept at TUI start/exit (see
+                // TUI::run) because launch_external_async offers no
+                // completion signal. The extension is preserved so the
+                // default opener still picks the right application.
+                auto fname_path = std::filesystem::path(fname);
+                auto t = create_unique_temp(temp_dir,
+                                            fname_path.stem().string() + "_",
+                                            fname_path.extension().string());
+                if (!t) {
+                    screen.Post([this, fname] {
+                        status_message_ = "✗ Could not create temp file for '" + fname + "'";
+                    });
+                    return;
+                }
+                auto local_temp = t->path;
 
                 VaultOptions opts;
                 bool ok = true;
-                if (!std::filesystem::exists(local_temp, ec)) {
-                    if (demo_mode_ || !vault_) {
-                        std::ofstream out(local_temp);
-                        out << "TeleVault Demo payload for " << fname << "\n";
-                        ok = true;
-                    } else {
-                        try {
-                            ok = vault_->pull(fname, local_temp.string(), opts, nullptr);
-                        } catch (...) {
-                            ok = false;
-                        }
+                if (demo_mode_ || !vault_) {
+                    t->stream << "TeleVault Demo payload for " << fname << "\n";
+                    t->stream.close();
+                    ok = true;
+                } else {
+                    t->stream.close();
+                    try {
+                        ok = vault_->pull(fname, local_temp.string(), opts, nullptr);
+                    } catch (...) {
+                        ok = false;
                     }
                 }
 
@@ -2024,9 +2051,24 @@ TUI::TUI(AppContext& ctx, bool demo_mode) : impl_(std::make_unique<Impl>(ctx, de
 TUI::~TUI() = default;
 
 void TUI::run() {
+    // F-7: sweep decrypted files left by external opens — at start
+    // (previous session's leftovers) and again at exit (this session's).
+    // launch_external_async has no completion signal, so per-open
+    // removal cannot be timed; on POSIX, unlinking a file an opener
+    // still holds is safe (it keeps its fd).
+    auto sweep_open_dir = [] {
+        std::error_code ec;
+        auto dir = std::filesystem::temp_directory_path(ec) / "televault_open";
+        if (ec || !std::filesystem::exists(dir, ec)) return;
+        for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+            std::filesystem::remove_all(e.path(), ec);
+        }
+    };
+    sweep_open_dir();
     if (impl_) {
         impl_->run();
     }
+    sweep_open_dir();
 }
 
 } // namespace tv
