@@ -23,6 +23,10 @@ if(TV_BUILD_TDLIB)
     target_include_directories(test_td_boundary_spike PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(test_td_boundary_spike PRIVATE tv_app tv_core GTest::gtest_main pthread)
     add_test(NAME test_td_boundary_spike COMMAND test_td_boundary_spike)
+    add_executable(test_cancellation test_cancellation.cpp)
+    target_include_directories(test_cancellation PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(test_cancellation PRIVATE tv_app tv_core GTest::gtest_main pthread)
+    add_test(NAME test_cancellation COMMAND test_cancellation)
 endif()
 # ScheduleManager::run() drives BackupEngine, and gc drives TeleVault /
 # TelegramClient. Those live in tv_app (real defs with TDLib, stubs

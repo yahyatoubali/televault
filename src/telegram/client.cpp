@@ -4,6 +4,7 @@
 #include "qr.hpp"
 #include "../util/logging.hpp"
 #include "../util/config.hpp"
+#include "../util/shutdown.hpp"
 
 #include <td/telegram/Client.h>
 #include <td/telegram/td_api.h>
@@ -70,13 +71,19 @@ static std::optional<int> extract_flood_wait(const tda::error& err) {
     return std::nullopt;
 }
 
-// Asynchronously wait for flood wait duration using condition variable timer without blocking the worker thread indefinitely
-static void async_flood_wait(int wait_seconds) {
-    auto target_time = std::chrono::steady_clock::now() + std::chrono::seconds(wait_seconds + 1);
-    std::mutex mtx;
-    std::condition_variable cv;
-    std::unique_lock lock(mtx);
-    cv.wait_until(lock, target_time);
+// Wait out a FLOOD_WAIT backoff (the server's duration + 1s, as
+// before), sliced so a shutdown request aborts the backoff
+// promptly. Returns true when the full backoff elapsed, false
+// when it was interrupted (F-23) — callers abort the operation
+// instead of retrying. (The previous form slept the whole
+// duration in one uninterruptible condition-variable wait.)
+static bool async_flood_wait(int wait_seconds) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(wait_seconds + 1);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (tv::shutdown_requested()) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+    return !tv::shutdown_requested();
 }
 
 static std::string extract_text(const tda::message& msg) {
@@ -246,7 +253,7 @@ public:
         auto params = make_object<tda::setTdlibParameters>(std::move(params_obj));
 
         // Send parameters synchronously so errors are caught immediately
-        auto result = send_query_sync(std::move(params));
+        auto result = send_query_sync(std::move(params), "connect");
         if (!result || result->get_id() == tda::error::ID) {
             if (result) {
                 auto& err = static_cast<tda::error&>(*result);
@@ -447,7 +454,7 @@ public:
 
     void logout() {
         if (!client_ || !ready_) return;
-        send_query_sync(make_object<tda::logOut>());
+        send_query_sync(make_object<tda::logOut>(), "logout");
         {
             std::lock_guard lock(mutex_);
             auth_state_ = AuthState::None;
@@ -470,7 +477,7 @@ public:
         create->is_channel_ = true;
         create->description_ = "TeleVault encrypted storage";
 
-        auto result = send_query_sync(std::move(create));
+        auto result = send_query_sync(std::move(create), "create_channel");
         if (!result) return false;
         if (result->get_id() == tda::chat::ID) {
             channel_id_ = static_cast<tda::chat&>(*result).id_;
@@ -487,14 +494,14 @@ public:
         channel_id_ = channel_id;
         auto open = make_object<tda::openChat>();
         open->chat_id_ = channel_id;
-        send_query_sync(std::move(open));
+        send_query_sync(std::move(open), "open_chat");
         return true;
     }
 
     bool is_valid_channel(int64_t channel_id) const {
         auto get = make_object<tda::getChat>();
         get->chat_id_ = channel_id;
-        auto result = const_cast<Impl*>(this)->send_query_sync(std::move(get));
+        auto result = const_cast<Impl*>(this)->send_query_sync(std::move(get), "get_chat");
         return result && result->get_id() == tda::chat::ID;
     }
 
@@ -515,13 +522,13 @@ public:
             content->text_ = std::move(formatted);
             send->input_message_content_ = std::move(content);
 
-            auto result = send_query_sync(std::move(send));
+            auto result = send_query_sync(std::move(send), "send_text");
             if (!result || result->get_id() != tda::message::ID) {
                 if (result && result->get_id() == tda::error::ID) {
                     auto& err = static_cast<tda::error&>(*result);
                     if (auto wait_s = extract_flood_wait(err)) {
                         spdlog::warn("send_text hit FLOOD_WAIT: backing off for {}s (attempt {}/5)", *wait_s, attempt + 1);
-                        async_flood_wait(*wait_s);
+                        if (!async_flood_wait(*wait_s)) return 0;
                         continue;
                     }
                     spdlog::error("send_text failed: {} (code {})", err.message_, err.code_);
@@ -542,13 +549,13 @@ public:
             upload->file_type_ = make_object<tda::fileTypeDocument>();
             upload->priority_ = 32;
 
-            auto upload_result = send_query_sync(std::move(upload));
+            auto upload_result = send_query_sync(std::move(upload), "send_file");
             if (!upload_result || upload_result->get_id() != tda::file::ID) {
                 if (upload_result && upload_result->get_id() == tda::error::ID) {
                     auto& err = static_cast<tda::error&>(*upload_result);
                     if (auto wait_s = extract_flood_wait(err)) {
                         spdlog::warn("uploadFile hit FLOOD_WAIT: backing off for {}s", *wait_s);
-                        async_flood_wait(*wait_s);
+                        if (!async_flood_wait(*wait_s)) return 0;
                         continue;
                     }
                     spdlog::error("File upload failed: {} (code {})", err.message_, err.code_);
@@ -569,13 +576,13 @@ public:
             doc->document_ = make_object<tda::inputFileId>(uploaded_file.id_);
             send->input_message_content_ = std::move(doc);
 
-            auto result = send_query_sync(std::move(send));
+            auto result = send_query_sync(std::move(send), "send_file");
             if (!result || result->get_id() != tda::message::ID) {
                 if (result && result->get_id() == tda::error::ID) {
                     auto& err = static_cast<tda::error&>(*result);
                     if (auto wait_s = extract_flood_wait(err)) {
                         spdlog::warn("sendMessage document hit FLOOD_WAIT: backing off for {}s", *wait_s);
-                        async_flood_wait(*wait_s);
+                        if (!async_flood_wait(*wait_s)) return 0;
                         continue;
                     }
                 }
@@ -599,13 +606,13 @@ public:
             content->text_ = std::move(formatted);
             edit->input_message_content_ = std::move(content);
 
-            auto result = send_query_sync(std::move(edit));
+            auto result = send_query_sync(std::move(edit), "edit_message");
             if (!result || result->get_id() != tda::message::ID) {
                 if (result && result->get_id() == tda::error::ID) {
                     auto& err = static_cast<tda::error&>(*result);
                     if (auto wait_s = extract_flood_wait(err)) {
                         spdlog::warn("edit_message hit FLOOD_WAIT: backing off for {}s", *wait_s);
-                        async_flood_wait(*wait_s);
+                        if (!async_flood_wait(*wait_s)) return false;
                         continue;
                     }
                     spdlog::warn("edit_message failed for msg {}: {} (code {})",
@@ -626,7 +633,7 @@ public:
         }
         del->revoke_ = true;
 
-        auto result = send_query_sync(std::move(del));
+        auto result = send_query_sync(std::move(del), "delete_messages");
         return result && result->get_id() == tda::ok::ID;
     }
 
@@ -638,7 +645,7 @@ public:
         get->chat_id_ = chat_id;
         get->message_id_ = msg_id;
 
-        auto result = const_cast<Impl*>(this)->send_query_sync(std::move(get));
+        auto result = const_cast<Impl*>(this)->send_query_sync(std::move(get), "get_message");
         if (result && result->get_id() == tda::message::ID) {
             auto& msg = static_cast<tda::message&>(*result);
             MessageInfo info;
@@ -654,7 +661,7 @@ public:
         get_many->chat_id_ = chat_id;
         get_many->message_ids_ = {msg_id};
 
-        auto many_result = const_cast<Impl*>(this)->send_query_sync(std::move(get_many));
+        auto many_result = const_cast<Impl*>(this)->send_query_sync(std::move(get_many), "get_messages");
         if (many_result && many_result->get_id() == tda::messages::ID) {
             auto& msgs = static_cast<tda::messages&>(*many_result);
             if (!msgs.messages_.empty() && msgs.messages_[0]) {
@@ -697,13 +704,13 @@ public:
             upload->file_type_ = make_object<tda::fileTypeDocument>();
             upload->priority_ = 32;
 
-            auto upload_result = send_query_sync(std::move(upload));
+            auto upload_result = send_query_sync(std::move(upload), "send_file_with_id");
             if (!upload_result || upload_result->get_id() != tda::file::ID) {
                 if (upload_result && upload_result->get_id() == tda::error::ID) {
                     auto& err = static_cast<tda::error&>(*upload_result);
                     if (auto wait_s = extract_flood_wait(err)) {
                         spdlog::warn("uploadFile hit FLOOD_WAIT: backing off for {}s", *wait_s);
-                        async_flood_wait(*wait_s);
+                        if (!async_flood_wait(*wait_s)) return result;
                         continue;
                     }
                 }
@@ -724,12 +731,12 @@ public:
             doc->document_ = make_object<tda::inputFileId>(uploaded_file.id_);
             send->input_message_content_ = std::move(doc);
 
-            auto send_result = send_query_sync(std::move(send));
+            auto send_result = send_query_sync(std::move(send), "send_file_with_id");
             if (send_result && send_result->get_id() == tda::error::ID) {
                 auto& err = static_cast<tda::error&>(*send_result);
                 if (auto wait_s = extract_flood_wait(err)) {
                     spdlog::warn("sendMessage document hit FLOOD_WAIT: backing off for {}s", *wait_s);
-                    async_flood_wait(*wait_s);
+                    if (!async_flood_wait(*wait_s)) return result;
                     continue;
                 }
             }
@@ -768,7 +775,7 @@ public:
             hist->limit_ = std::min(100, limit - static_cast<int>(out.size()));
             hist->only_local_ = false;
 
-            auto result = const_cast<Impl*>(this)->send_query_sync(std::move(hist));
+            auto result = const_cast<Impl*>(this)->send_query_sync(std::move(hist), "get_chat_history");
             if (!result || result->get_id() != tda::messages::ID) {
                 if (result && result->get_id() == tda::error::ID) {
                     auto& err = static_cast<tda::error&>(*result);
@@ -802,7 +809,7 @@ public:
         auto get = make_object<tda::getChat>();
         get->chat_id_ = chat_id;
 
-        auto result = const_cast<Impl*>(this)->send_query_sync(std::move(get));
+        auto result = const_cast<Impl*>(this)->send_query_sync(std::move(get), "get_file_info");
         if (!result || result->get_id() != tda::chat::ID) {
             spdlog::warn("get_pinned_message_id: getChat failed, id={}", result ? result->get_id() : -1);
             return 0;
@@ -810,7 +817,7 @@ public:
         // tdlib 1.8: use getChatPinnedMessage function
         auto pin_get = make_object<tda::getChatPinnedMessage>();
         pin_get->chat_id_ = chat_id;
-        auto pin_result = const_cast<Impl*>(this)->send_query_sync(std::move(pin_get));
+        auto pin_result = const_cast<Impl*>(this)->send_query_sync(std::move(pin_get), "pin_message");
         if (!pin_result || pin_result->get_id() != tda::message::ID) {
             if (pin_result && pin_result->get_id() == tda::error::ID) {
                 auto& err = static_cast<tda::error&>(*pin_result);
@@ -830,7 +837,7 @@ public:
         pin->only_for_self_ = false;
         pin->disable_notification_ = true;
 
-        auto result = send_query_sync(std::move(pin));
+        auto result = send_query_sync(std::move(pin), "pin_message");
         if (!result || result->get_id() != tda::ok::ID) {
             if (result && result->get_id() == tda::error::ID) {
                 auto& err = static_cast<tda::error&>(*result);
@@ -870,7 +877,7 @@ public:
         download->limit_ = 0;
         download->synchronous_ = false;
 
-        auto result = self->send_query_sync(std::move(download));
+        auto result = self->send_query_sync(std::move(download), "download_file");
         if (!result || result->get_id() != tda::file::ID) {
             std::lock_guard lock(self->download_mutex_);
             self->pending_downloads_.erase(file_id);
@@ -892,6 +899,14 @@ public:
         int total_elapsed = 0;
 
         while (total_elapsed < kMaxTotalSeconds) {
+            // F-23: a shutdown request aborts the download wait at
+            // the next 5 s slice boundary.
+            if (shutdown_requested()) {
+                std::lock_guard lock(self->download_mutex_);
+                self->pending_downloads_.erase(file_id);
+                spdlog::warn("download_file: interrupted by user (shutdown requested)");
+                return false;
+            }
             auto status = future.wait_for(std::chrono::seconds(5));
             if (status == std::future_status::ready) {
                 return future.get();
@@ -922,7 +937,7 @@ public:
         auto get = make_object<tda::getFile>();
         get->file_id_ = file_id;
 
-        auto result = const_cast<Impl*>(this)->send_query_sync(std::move(get));
+        auto result = const_cast<Impl*>(this)->send_query_sync(std::move(get), "get_file");
         if (!result || result->get_id() != tda::file::ID) return std::nullopt;
 
         auto& file = static_cast<tda::file&>(*result);
@@ -939,14 +954,14 @@ public:
     // ── Account info ────────────────────────────────────────────────
     std::string get_my_username() const {
         auto me = make_object<tda::getMe>();
-        auto result = const_cast<Impl*>(this)->send_query_sync(std::move(me));
+        auto result = const_cast<Impl*>(this)->send_query_sync(std::move(me), "get_me");
         if (!result || result->get_id() != tda::user::ID) return {};
         return static_cast<tda::user&>(*result).username_;
     }
 
     int64_t get_my_id() const {
         auto me = make_object<tda::getMe>();
-        auto result = const_cast<Impl*>(this)->send_query_sync(std::move(me));
+        auto result = const_cast<Impl*>(this)->send_query_sync(std::move(me), "get_me");
         if (!result || result->get_id() != tda::user::ID) return 0;
         return static_cast<tda::user&>(*result).id_;
     }
@@ -971,7 +986,7 @@ private:
     // Request QR code authentication from Telegram
     bool request_qr_code() {
         auto req = make_object<tda::requestQrCodeAuthentication>();
-        auto result = send_query_sync(std::move(req));
+        auto result = send_query_sync(std::move(req), "request_qr_code");
         if (!result || result->get_id() == tda::error::ID) {
             if (result) {
                 auto& err = static_cast<tda::error&>(*result);
@@ -1001,20 +1016,49 @@ private:
         return future;
     }
 
-    // Send query synchronously (block until response)
-    ObjectPtr send_query_sync(FunctionPtr fn) {
+    // Send query synchronously (block until response).
+    //
+    // F-23: the wait is sliced (250 ms) against a single 120 s
+    // deadline and polls tv::g_shutdown, so SIGINT/SIGTERM aborts a
+    // stalled query promptly instead of at the full timeout; a
+    // heartbeat line names the operation at 5 s and every 10 s
+    // after. `op` labels the operation for those lines and for the
+    // timeout error (TDLib 1.8.0's td_api::Function exposes no
+    // constructor-name accessor, so call sites pass the label).
+    ObjectPtr send_query_sync(FunctionPtr fn, const char* op = "query") {
+        // Pre-check: once shutdown is requested, start no new work —
+        // every wait in the unwind path then aborts immediately.
+        if (shutdown_requested()) {
+            spdlog::warn("{}: interrupted by user (shutdown requested)", op);
+            return nullptr;
+        }
         auto future = send_query_async(std::move(fn));
-        auto status = future.wait_for(std::chrono::seconds(120));
-        if (status != std::future_status::ready) {
-            spdlog::error("Tdlib query timed out after 120s");
-            return nullptr;
+        const auto start = std::chrono::steady_clock::now();
+        const auto deadline = start + std::chrono::seconds(120);
+        auto next_heartbeat = start + std::chrono::seconds(5);
+        while (true) {
+            if (future.wait_for(std::chrono::milliseconds(250)) == std::future_status::ready) {
+                try {
+                    return future.get();
+                } catch (const std::exception& e) {
+                    spdlog::error("Tdlib query failed: {}", e.what());
+                    return nullptr;
+                }
+            }
+            if (shutdown_requested()) {
+                spdlog::warn("{}: interrupted by user (shutdown requested)", op);
+                return nullptr;
+            }
+            auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) break;
+            if (now >= next_heartbeat) {
+                auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - start).count();
+                spdlog::info("{}: still waiting for Telegram ({}s) — Ctrl+C to cancel", op, elapsed);
+                next_heartbeat = now + std::chrono::seconds(10);
+            }
         }
-        try {
-            return future.get();
-        } catch (const std::exception& e) {
-            spdlog::error("Tdlib query failed: {}", e.what());
-            return nullptr;
-        }
+        spdlog::error("{}: query timed out after 120s", op);
+        return nullptr;
     }
 
     int64_t wait_for_send(int64_t temp_id, const tda::object_ptr<tda::MessageSendingState>& sending_state) {
@@ -1036,14 +1080,34 @@ private:
             pending_sends_[temp_id] = promise;
         }
 
-        auto status = future.wait_for(std::chrono::seconds(600));
-        if (status == std::future_status::ready) {
-            return to_tdlib_msg_id(future.get());
+        // Sliced wait (F-23): 250 ms slices against a single 600 s
+        // deadline, polling the shutdown flag so a signal aborts
+        // the wait promptly; heartbeat line at 5 s, then every 10 s.
+        const auto start = std::chrono::steady_clock::now();
+        const auto deadline = start + std::chrono::seconds(600);
+        auto next_heartbeat = start + std::chrono::seconds(5);
+        bool interrupted = false;
+        while (true) {
+            if (future.wait_for(std::chrono::milliseconds(250)) == std::future_status::ready) {
+                return to_tdlib_msg_id(future.get());
+            }
+            if (shutdown_requested()) { interrupted = true; break; }
+            auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) break;
+            if (now >= next_heartbeat) {
+                auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - start).count();
+                spdlog::info("send: still waiting for send confirmation ({}s) — Ctrl+C to cancel", elapsed);
+                next_heartbeat = now + std::chrono::seconds(10);
+            }
         }
 
         std::lock_guard lock(send_mutex_);
         pending_sends_.erase(temp_id);
-        spdlog::warn("Message send confirmation timed out for temp id {}", temp_id);
+        if (interrupted) {
+            spdlog::warn("send: interrupted by user (shutdown requested)");
+        } else {
+            spdlog::warn("Message send confirmation timed out for temp id {}", temp_id);
+        }
         return to_tdlib_msg_id(temp_id);
     }
 
@@ -1217,7 +1281,7 @@ private:
             auth_state_ = AuthState::None;
         }
 
-        auto result = send_query_sync(std::move(set_phone));
+        auto result = send_query_sync(std::move(set_phone), "login");
         if (!result) {
             spdlog::error("Failed to send phone number: query timed out");
             std::println("\033[31m✗ Telegram query timed out\033[0m");
@@ -1260,7 +1324,7 @@ private:
             auth_state_ = AuthState::None;
         }
 
-        auto result = send_query_sync(std::move(check));
+        auto result = send_query_sync(std::move(check), "login");
         if (!result) {
             spdlog::error("Failed to verify code: query timed out");
             std::println("\033[31m✗ Telegram query timed out\033[0m");
@@ -1296,7 +1360,7 @@ private:
             auth_state_ = AuthState::None;
         }
 
-        auto result = send_query_sync(std::move(check));
+        auto result = send_query_sync(std::move(check), "login");
         if (!result) {
             spdlog::error("Failed to verify 2FA password: query timed out");
             std::println("\033[31m✗ Telegram query timed out\033[0m");
