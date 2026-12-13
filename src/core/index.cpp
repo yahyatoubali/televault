@@ -6,6 +6,22 @@
 
 namespace tv {
 
+// F-21: a message is a vault-index candidate only if it does not
+// declare a different type. A present "type" that is not
+// "vault_index" disqualifies the message outright, whatever other
+// fields it carries (a snapshot_index message may legitimately
+// contain files/version-shaped fields). Messages with NO type
+// field keep the shape-based acceptance — that is not just the
+// legacy population: this tree's own VaultIndex serialisation
+// (models/vault_index.hpp to_json) writes no type field, so
+// production vault indexes are typeless today.
+static bool is_vault_index_candidate(const nlohmann::json& j) {
+    if (j.contains("type") && j["type"].is_string()
+        && j.value("type", "") != "vault_index") return false;
+    return j.value("type", "") == "vault_index"
+        || (j.contains("files") && j.contains("version"));
+}
+
 IndexManager::IndexManager(ITelegramTransport& tg) : tg_(tg) {}
 
 int64_t IndexManager::find_pinned_message_id(int64_t chat_id) const {
@@ -20,7 +36,15 @@ std::string IndexManager::serialize() const {
 bool IndexManager::deserialize(const std::string& json_str) {
     try {
         auto j = nlohmann::json::parse(json_str);
-        if (j.value("type", "") == "vault_index" || (j.contains("files") && j.contains("version"))) {
+        // F-21 guard, before BOTH acceptance branches below: a
+        // declared non-vault type is rejected outright, so the
+        // files-object branch cannot adopt a dual-shape message
+        // either.
+        if (j.contains("type") && j["type"].is_string()
+            && j.value("type", "") != "vault_index") {
+            return false;
+        }
+        if (is_vault_index_candidate(j)) {
             index_ = j.get<VaultIndex>();
             return true;
         }
@@ -47,7 +71,7 @@ bool IndexManager::sync_internal(int64_t chat_id) {
         if (m.text.empty()) continue;
         try {
             auto j = nlohmann::json::parse(m.text);
-            if (j.value("type", "") == "vault_index" || (j.contains("files") && j.contains("version"))) {
+            if (is_vault_index_candidate(j)) {
                 auto remote_idx = j.get<VaultIndex>();
                 for (const auto& [fid, mid] : remote_idx.files) {
                     if (auto it = index_.files.find(fid); it == index_.files.end()) {
@@ -135,7 +159,7 @@ bool IndexManager::load(int64_t chat_id) {
                 if (msg.text.empty()) continue;
                 try {
                     auto j = nlohmann::json::parse(msg.text);
-                    if (index_message_id_ == 0 && (j.value("type", "") == "vault_index" || (j.contains("files") && j.contains("version")))) {
+                    if (index_message_id_ == 0 && is_vault_index_candidate(j)) {
                         if (deserialize(msg.text)) {
                             index_message_id_ = msg.id;
                         }
