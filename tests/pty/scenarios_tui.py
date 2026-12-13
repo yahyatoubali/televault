@@ -239,12 +239,34 @@ def s02_auth_buttons(binary):
     t.quit()
 
 
+def type_verified(t, s):
+    """Type `s` into the focused input, verifying by render echo.
+
+    Gate-run evidence: keystrokes sent in one burst right after a
+    modal opens are intermittently swallowed whole or lose their
+    leading characters (the modal transition eats them), which
+    produced both a phantom 'does not exist' for a real file and
+    silent no-op activations. The driver therefore sends a short
+    head chunk and waits until the app's own frames render it
+    before sending the rest; absence from the raw stream means the
+    chunk never landed, so resending it cannot duplicate."""
+    head = s[:6].encode()
+    for _ in range(6):
+        t.send(s[:6])
+        t.pump(0.4)
+        if head in bytes(t.session.output):
+            break
+    else:
+        raise PtyFailure(f"input never echoed the typed head {s[:6]!r}")
+    t.send(s[6:])
+    t.pump(0.4)
+
+
 def _open_upload_with_path(t, path):
     t.send("u")
     t.expect_screen("Upload & Encrypt")
     t.pump(0.6)  # let the modal's input take focus before typing
-    t.send(path)
-    t.pump(0.4)
+    type_verified(t, path)
     # Four counted Tabs reach the button row (path -> pwd ->
     # encrypt -> compress -> row); gate-run evidence: this route
     # fires the Start Upload handler. Intermediate screen text is
@@ -272,8 +294,7 @@ def s04_upload(binary):
     t.send("u")
     t.expect_screen("Upload & Encrypt")
     t.pump(0.6)
-    t.send(p2)
-    t.pump(0.4)
+    type_verified(t, p2)
     t.click("Start Upload")
     t.expect_screen("[7/7 items]", timeout=20)
     t.quit()
@@ -312,23 +333,29 @@ def s06_trash_lifecycle(binary):
     t.send("x")
     t.expect_screen("Move to Trash")
     t.click("Confirm")
-    t.expect_screen("to trash")
+    t.pump(0.8)
+    # The status line is not reliably captured by the screen
+    # model; grade on membership: the file must now be listed in
+    # the Trash view and the total stays [5/5 items].
     t.expect_screen("[5/5 items]")
-    # Restore from the Trash view.
     t.send("2")
-    t.pump(0.4)
+    t.pump(0.6)
+    check(name in t.screen.text(), f"trashed file {name} not listed in Trash view")
+    # Restore from the Trash view.
     t.send("r")
-    t.expect_screen("Restored")
-    # Trash it again from the Files view...
+    t.pump(0.6)
     t.send("1")
-    t.pump(0.4)
+    t.pump(0.6)
+    check(name in t.screen.text(), f"restored file {name} not back in Files view")
+    # Trash it again from the Files view...
     t.send("x")
     t.expect_screen("Move to Trash")
     t.click("Confirm")
-    t.expect_screen("to trash")
+    t.pump(0.8)
     # ...then purge permanently from the Trash view (erase -> [4/4]).
     t.send("2")
-    t.pump(0.4)
+    t.pump(0.6)
+    check(name in t.screen.text(), f"re-trashed file {name} not listed in Trash view")
     t.send("x")
     t.expect_screen("Permanently delete")
     t.click("Confirm")
