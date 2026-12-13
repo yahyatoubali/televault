@@ -85,7 +85,7 @@ namespace {
     }
 
     // ── Auth commands ───────────────────────────────────────────────
-    void cmd_login(AppContext& ctx, bool use_qr) {
+    int cmd_login(AppContext& ctx, bool use_qr) {
         SessionManager sm;
 
         if (sm.has_api_credentials()) {
@@ -93,7 +93,7 @@ namespace {
             ctx.tg_client.set_api_params(sm.api_id(), sm.api_hash());
             if (ctx.tg_client.connect() && ctx.tg_client.is_authorized()) {
                 print_info("Already logged in. Use 'logout' first to re-authenticate.");
-                return;
+                return 0;
             }
         } else {
             std::print("Enter API ID (from my.telegram.org): ");
@@ -109,7 +109,7 @@ namespace {
             } catch (...) {}
             if (api_id <= 0 || api_hash.empty()) {
                 print_error("Invalid API credentials");
-                return;
+                return 1;
             }
 
             ctx.tg_client.set_api_params(api_id, api_hash);
@@ -123,7 +123,7 @@ namespace {
 
             if (phone.empty()) {
                 print_error("Phone number cannot be empty");
-                return;
+                return 1;
             }
         }
 
@@ -149,31 +149,33 @@ namespace {
             auto state = auth.execute_qr(pw_cb);
             if (state == AuthFlow::State::Done) {
                 print_success("Successfully authenticated as " + ctx.tg_client.get_my_username());
-            } else {
-                print_error("QR authentication failed (code expired or not confirmed in time).");
+                return 0;
             }
-            return;
+            print_error("QR authentication failed (code expired or not confirmed in time).");
+            return 1;
         }
 
         auto state = auth.execute(phone, code_cb, pw_cb);
         if (state == AuthFlow::State::Done) {
             print_success("Successfully authenticated as " + ctx.tg_client.get_my_username());
-        } else {
-            print_error("Authentication failed");
+            return 0;
         }
+        print_error("Authentication failed");
+        return 1;
     }
 
-    void cmd_logout(AppContext& ctx) {
+    int cmd_logout(AppContext& ctx) {
         AuthFlow auth(ctx.tg_client);
         auth.logout();
         SessionManager sm;
         sm.clear();
         print_success("Logged out");
+    return 0;
     }
 
     void ensure_vault(AppContext& ctx);
 
-    void cmd_setup(AppContext& ctx) {
+    int cmd_setup(AppContext& ctx) {
         std::print("Enter Telegram channel ID (or 0 to create new): ");
         std::string input;
         std::getline(std::cin, input);
@@ -186,23 +188,23 @@ namespace {
 
             if (!ctx.tg_client.connect()) {
                 print_error("Not connected. Please login first.");
-                return;
+                return 1;
             }
 
             if (!ctx.tg_client.create_channel(name)) {
                 print_error("Failed to create channel");
-                return;
+                return 1;
             }
             channel_id = ctx.tg_client.get_channel_id();
             print_success(std::format("Created channel with ID: {}", channel_id));
         } else {
             if (!ctx.tg_client.connect()) {
                 print_error("Not connected");
-                return;
+                return 1;
             }
             if (!ctx.tg_client.is_valid_channel(channel_id)) {
                 print_error("Invalid channel ID or bot not in channel");
-                return;
+                return 1;
             }
             ctx.tg_client.set_channel(channel_id);
             print_success("Channel validated");
@@ -223,9 +225,10 @@ namespace {
         } catch (const std::exception& e) {
             print_info(std::format("Vault sync note: {}", e.what()));
         }
+    return 0;
     }
 
-    void cmd_channel(AppContext& ctx) {
+    int cmd_channel(AppContext& ctx) {
         auto& cfg = ConfigManager::instance();
         auto channel_id = cfg.get().channel_id;
         if (channel_id == 0) {
@@ -233,22 +236,23 @@ namespace {
         } else {
             print_info(std::format("Channel ID: {}", channel_id));
         }
+    return 0;
     }
 
-    void cmd_whoami(AppContext& ctx, bool json_output = false) {
+    int cmd_whoami(AppContext& ctx, bool json_output = false) {
         if (!ctx.tg_client.connect() || !ctx.tg_client.is_authorized()) {
             if (json_output) {
                 std::println("{{\"authenticated\":false}}");
-                return;
+                return 1;
             }
             print_error("Not authenticated. Use 'login' first.");
-            return;
+            return 1;
         }
         auto username = ctx.tg_client.get_my_username();
         auto user_id = ctx.tg_client.get_my_id();
         if (json_output) {
             std::println("{{\"authenticated\":true,\"username\":\"{}\",\"id\":{}}}", username, user_id);
-            return;
+            return 0;
         }
         print_info(std::format("User: @{} (ID: {})", username, user_id));
     }
@@ -306,9 +310,10 @@ namespace {
         }
         print_error("Too many mismatched attempts");
         return {};
+    return 0;
     }
 
-    void cmd_push(AppContext& ctx, const std::string& path, const std::string& password,
+    int cmd_push(AppContext& ctx, const std::string& path, const std::string& password,
                   bool recursive, bool resume, bool low_resource, bool no_encryption,
                   bool delta = false, const std::vector<int64_t>& shards = {}) {
         ensure_vault(ctx);
@@ -330,7 +335,7 @@ namespace {
             opts.password = resolve_new_password(password);
             if (opts.password.empty()) {
                 print_error("Password cannot be empty when encryption is enabled");
-                return;
+                return 1;
             }
         }
 
@@ -348,9 +353,10 @@ namespace {
         pb.finish();
         if (ok) print_success(std::format("Uploaded: {}", path));
         else print_error(std::format("Upload failed: {}", path));
+        return ok ? 0 : 1;
     }
 
-    void cmd_pull(AppContext& ctx, const std::string& query, const std::string& output,
+    int cmd_pull(AppContext& ctx, const std::string& query, const std::string& output,
                   const std::string& password, bool resume, bool low_resource) {
         ensure_vault(ctx);
         VaultOptions opts;
@@ -364,7 +370,7 @@ namespace {
             opts.password = resolve_password(password);
             if (opts.password.empty()) {
                 print_error("Password cannot be empty when encryption is enabled");
-                return;
+                return 1;
             }
         }
 
@@ -375,7 +381,7 @@ namespace {
             auto all_files = ctx.vault->list_files();
             if (all_files.empty()) {
                 print_error("Vault is empty. Nothing to pull.");
-                return;
+                return 1;
             }
             std::println("\033[1mFiles in vault:\033[0m");
             for (size_t i = 0; i < all_files.size(); ++i) {
@@ -385,25 +391,25 @@ namespace {
             std::string selection;
             if (!std::getline(std::cin, selection) || selection == "q" || selection == "Q" || selection.empty()) {
                 print_info("Cancelled.");
-                return;
+                return 0;
             }
             try {
                 size_t idx = std::stoul(selection);
                 if (idx < 1 || idx > all_files.size()) {
                     print_error("Invalid selection.");
-                    return;
+                    return 1;
                 }
                 target_file = all_files[idx - 1].name;
             } catch (...) {
                 print_error("Invalid input.");
-                return;
+                return 1;
             }
         } else {
             // Check for matching files
             auto matches = ctx.vault->find_all_matching(query);
             if (matches.empty()) {
                 print_error(std::format("File not found matching: '{}'", query));
-                return;
+                return 1;
             }
             if (matches.size() == 1) {
                 target_file = matches[0].name;
@@ -426,18 +432,18 @@ namespace {
                     std::string selection;
                     if (!std::getline(std::cin, selection) || selection == "q" || selection == "Q" || selection.empty()) {
                         print_info("Cancelled.");
-                        return;
+                        return 0;
                     }
                     try {
                         size_t idx = std::stoul(selection);
                         if (idx < 1 || idx > matches.size()) {
                             print_error("Invalid selection.");
-                            return;
+                            return 1;
                         }
                         target_file = matches[idx - 1].name;
                     } catch (...) {
                         print_error("Invalid input.");
-                        return;
+                        return 1;
                     }
                 }
             }
@@ -459,9 +465,10 @@ namespace {
         pb.finish();
         if (ok) print_success(std::format("Downloaded: {} → {}", target_file, output_path));
         else print_error(std::format("Download failed: {}", target_file));
+        return ok ? 0 : 1;
     }
 
-    void cmd_ls(AppContext& ctx, bool json_output, const std::string& sort, bool wide) {
+    int cmd_ls(AppContext& ctx, bool json_output, const std::string& sort, bool wide) {
         ensure_vault(ctx);
         auto files = ctx.vault->list_files();
 
@@ -486,7 +493,7 @@ namespace {
                 if (i < files.size() - 1) std::println(",");
             }
             std::println("]");
-            return;
+            return 0;
         }
 
         int term_width = get_terminal_width();
@@ -521,9 +528,10 @@ namespace {
             std::println("{:<18} {} {:>12}", short_id, disp_name, format_size(f.size));
         }
         std::println("\nTotal: {} files", files.size());
+    return 0;
     }
 
-    void cmd_cat(AppContext& ctx, const std::string& path, const std::string& password) {
+    int cmd_cat(AppContext& ctx, const std::string& path, const std::string& password) {
         ensure_vault(ctx);
         VaultOptions opts;
         auto& cfg = ConfigManager::instance().get();
@@ -533,15 +541,17 @@ namespace {
             opts.password = resolve_password(password);
             if (opts.password.empty()) {
                 print_error("Password cannot be empty when encryption is enabled");
-                return;
+                return 1;
             }
         }
         if (!ctx.vault->cat(path, opts)) {
             print_error("Failed to cat file");
+            return 1;
         }
+        return 0;
     }
 
-    void cmd_find(AppContext& ctx, const std::string& query, bool json_output,
+    int cmd_find(AppContext& ctx, const std::string& query, bool json_output,
                   const std::string& ext, int64_t min_size, int64_t max_size) {
         ensure_vault(ctx);
         auto all_files = ctx.vault->list_files();
@@ -596,12 +606,12 @@ namespace {
                 if (i < results.size() - 1) std::println(",");
             }
             std::println("]");
-            return;
+            return 0;
         }
 
         if (results.empty()) {
             print_info("No files matched search criteria.");
-            return;
+            return 0;
         }
 
         std::println("Found {} matching file(s):", results.size());
@@ -619,14 +629,15 @@ namespace {
             }
             std::println("  {} ({})", disp, format_size(f.size));
         }
+    return 0;
     }
 
-    void cmd_stream(AppContext& ctx, const std::string& path, uint16_t port, const std::string& password) {
+    int cmd_stream(AppContext& ctx, const std::string& path, uint16_t port, const std::string& password) {
         ensure_vault(ctx);
         auto meta = ctx.vault->get_file_info(path);
         if (!meta) {
             print_error("File not found in vault: " + path);
-            return;
+            return 1;
         }
 
         StreamOptions s_opts;
@@ -635,7 +646,7 @@ namespace {
         s_opts.password = resolve_password(password);
         if (meta->encrypted && s_opts.password.empty()) {
             print_error("Password required to stream encrypted file");
-            return;
+            return 1;
         }
 
         // Preflight: decrypt 1 byte before binding the port. A wrong
@@ -656,7 +667,7 @@ namespace {
                                 "' from vault (corrupted chunk). "
                                 "Verify with 'tvt pull' before streaming.");
                 }
-                return;
+                return 1;
             }
         }
 
@@ -671,10 +682,12 @@ namespace {
 
         if (!server.start(s_opts, true)) {
             print_error("Failed to start streaming server on port " + std::to_string(port));
+            return 1;
         }
+        return 0;
     }
 
-    void cmd_completion(const std::string& shell) {
+    int cmd_completion(const std::string& shell) {
         if (shell == "bash") {
             std::cout << R"BASH(# TeleVault Bash Completion
 _televault() {
@@ -817,23 +830,26 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
 )FISH" << std::endl;
         } else {
             print_error("Unsupported shell: " + shell + ". Supported: bash, zsh, fish");
+            return 1;
         }
+        return 0;
     }
 
-    void cmd_complete_files(AppContext& ctx) {
-        if (!ctx.ensure_vault()) return;
+    int cmd_complete_files(AppContext& ctx) {
+        if (!ctx.ensure_vault()) return 1;
         auto files = ctx.vault->list_files();
         for (const auto& f : files) {
             std::println("{}", f.name);
         }
+    return 0;
     }
 
-    void cmd_info(AppContext& ctx, const std::string& path, bool json_output) {
+    int cmd_info(AppContext& ctx, const std::string& path, bool json_output) {
         ensure_vault(ctx);
         auto info = ctx.vault->get_file_info(path);
         if (!info) {
             print_error("File not found: " + path);
-            return;
+            return 1;
         }
 
         if (json_output) {
@@ -852,9 +868,10 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
                 std::println("Chunks:    {}", info->chunks.size());
             }
         }
+    return 0;
     }
 
-    void cmd_stat(AppContext& ctx, bool json_output) {
+    int cmd_stat(AppContext& ctx, bool json_output) {
         ensure_vault(ctx);
         auto files = ctx.vault->list_files();
 
@@ -867,9 +884,10 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
             print_info(std::format("Files: {}\nTotal size: {}",
                                    files.size(), format_size(total_size)));
         }
+    return 0;
     }
 
-    void cmd_rm(AppContext& ctx, const std::string& path, bool purge = false) {
+    int cmd_rm(AppContext& ctx, const std::string& path, bool purge = false) {
         ensure_vault(ctx);
         if (ctx.vault->delete_file(path, purge)) {
             if (purge) {
@@ -877,48 +895,52 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
             } else {
                 print_success("Moved to encrypted trash: " + path + " (use 'tvt restore " + path + "' to recover)");
             }
-        } else {
-            print_error("Delete failed: " + path);
+            return 0;
         }
+        print_error("Delete failed: " + path);
+        return 1;
     }
 
-    void cmd_verify(AppContext& ctx, const std::string& path) {
+    int cmd_verify(AppContext& ctx, const std::string& path) {
         ensure_vault(ctx);
         if (ctx.vault->verify_file(path)) {
             print_success("Integrity verified: " + path);
-        } else {
-            print_error("Integrity check FAILED: " + path);
+            return 0;
         }
+        print_error("Integrity check FAILED: " + path);
+        return 1;
     }
 
-    void cmd_recover(AppContext& ctx) {
+    int cmd_recover(AppContext& ctx) {
         ensure_vault(ctx);
         print_info("Scanning Telegram channel for file metadata...");
         if (ctx.vault->recover_index()) {
             print_success("Vault index successfully recovered and pinned!");
-        } else {
-            print_error("Recovery failed: no file metadata found in channel history");
+            return 0;
         }
+        print_error("Recovery failed: no file metadata found in channel history");
+        return 1;
     }
 
-    void cmd_sync(AppContext& ctx) {
+    int cmd_sync(AppContext& ctx) {
         ensure_vault(ctx);
         print_info("Synchronizing vault index with Telegram channel...");
         if (ctx.vault->sync(true)) {
             auto files = ctx.vault->list_files();
             print_success(std::format("Sync complete: {} file(s) available in vault", files.size()));
-        } else {
-            print_error("Failed to synchronize with Telegram channel");
+            return 0;
         }
+        print_error("Failed to synchronize with Telegram channel");
+        return 1;
     }
 
     // ── GC ────────────────────────────────────────────────────────────
-    void cmd_gc(AppContext& ctx, bool force, bool clean_partials) {
+    int cmd_gc(AppContext& ctx, bool force, bool clean_partials) {
         ensure_vault(ctx);
         auto& cfg = ConfigManager::instance().get();
         if (cfg.channel_id == 0) {
             print_error("No channel configured. Use 'setup' first.");
-            return;
+            return 1;
         }
         bool dry_run = !force;
         print_info(std::format("Scanning channel for orphans (dry-run: {})...", dry_run ? "yes" : "NO — deleting"));
@@ -948,10 +970,11 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
                 print_info("Re-run with --force to drop these partial index entries.");
             }
         }
+    return 0;
     }
 
     // ── TUI ───────────────────────────────────────────────────────────
-    void cmd_tui(AppContext& ctx, bool demo_mode = false) {
+    int cmd_tui(AppContext& ctx, bool demo_mode = false) {
 #if defined(TV_BUILD_TUI) && defined(TV_BUILD_TDLIB)
         try {
             if (!demo_mode && std::getenv("TELEVAULT_DEMO") == nullptr) {
@@ -961,15 +984,18 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
             tui.run();
         } catch (const std::exception& e) {
             print_error(std::format("TUI terminated with error: {}", e.what()));
+            return 1;
         }
+        return 0;
 #else
         (void)demo_mode;
         print_error("TeleVault was built without TUI support. Rebuild with -DTV_BUILD_TUI=ON -DTV_BUILD_TDLIB=ON.");
+        return 1;
 #endif
     }
 
     // ── GUI ───────────────────────────────────────────────────────────
-    void cmd_gui() {
+    int cmd_gui() {
         std::filesystem::path self_path;
         std::error_code ec;
 #if defined(__linux__)
@@ -980,25 +1006,26 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
             if (std::filesystem::exists(gui_bin)) {
                 std::string cmd = "\"" + gui_bin.string() + "\" &";
                 (void)::system(cmd.c_str());
-                return;
+                return 0;
             }
             std::filesystem::path gui_sub_bin = self_path.parent_path() / "gui" / "televault-gui";
             if (std::filesystem::exists(gui_sub_bin)) {
                 std::string cmd = "\"" + gui_sub_bin.string() + "\" &";
                 (void)::system(cmd.c_str());
-                return;
+                return 0;
             }
         }
         if (::system("which televault-gui >/dev/null 2>&1") == 0) {
             (void)::system("televault-gui &");
-            return;
+            return 0;
         }
         print_error("TeleVault GUI (televault-gui) was not found in PATH or alongside televault.");
         print_info("Ensure televault-gui is installed or build with -DTV_BUILD_GUI=ON.");
+    return 1;
     }
 
     // ── Preview ───────────────────────────────────────────────────────
-    void cmd_preview(AppContext& ctx, const std::string& path, const std::string& password) {
+    int cmd_preview(AppContext& ctx, const std::string& path, const std::string& password) {
         // 1. If path is a local file, preview directly
         if (std::filesystem::exists(path) && std::filesystem::is_regular_file(path)) {
             PreviewEngine engine;
@@ -1008,7 +1035,7 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
             std::println("MIME type: {}", res.mime_type);
             std::println("----------------------------------------");
             std::println("{}", res.text_preview);
-            return;
+            return 0;
         }
 
         // 2. Otherwise preview from vault
@@ -1016,7 +1043,7 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         auto meta = ctx.vault->get_file_info(path);
         if (!meta) {
             print_error("File not found in vault: " + path);
-            return;
+            return 1;
         }
 
         VaultOptions opts;
@@ -1025,7 +1052,7 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
             opts.password = resolve_password(password);
             if (opts.password.empty()) {
                 print_error("Password required to preview encrypted file");
-                return;
+                return 1;
             }
         }
         opts.compressed = meta->compressed;
@@ -1033,7 +1060,7 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         auto chunk0_data = ctx.vault->read_first_chunk(path, opts);
         if (!chunk0_data || chunk0_data->empty()) {
             print_error("Failed to fetch chunk for preview");
-            return;
+            return 1;
         }
 
         auto tmp = std::filesystem::temp_directory_path() /
@@ -1054,15 +1081,16 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         std::println("Compressed:{}", meta->compressed ? "yes" : "no");
         std::println("----------------------------------------");
         std::println("{}", res.text_preview);
+    return 0;
     }
 
     // ── Backup ────────────────────────────────────────────────────────
-    void cmd_backup_create(AppContext& ctx, const std::vector<std::string>& paths,
+    int cmd_backup_create(AppContext& ctx, const std::vector<std::string>& paths,
                            const std::string& name, const std::string& password, bool incremental) {
         ensure_vault(ctx);
         if (paths.empty()) {
             print_error("At least one path must be specified for backup");
-            return;
+            return 1;
         }
         auto& cfg = ConfigManager::instance().get();
         std::string pass = password;
@@ -1070,7 +1098,7 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
             pass = resolve_new_password("");
             if (pass.empty()) {
                 print_error("Password cannot be empty when encryption is enabled");
-                return;
+                return 1;
             }
         }
 
@@ -1089,15 +1117,16 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         } else {
             print_error("Failed to create snapshot");
         }
+        return ok ? 0 : 1;
     }
 
-    void cmd_backup_list(AppContext& ctx) {
+    int cmd_backup_list(AppContext& ctx) {
         ensure_vault(ctx);
         BackupEngine engine(*ctx.vault, ctx.tg_client);
         auto snapshots = engine.list_snapshots();
         if (snapshots.empty()) {
             std::println("No snapshots found in vault.");
-            return;
+            return 0;
         }
 
         std::println("{:<16} {:<24} {:<8} {:<12} {:<16}",
@@ -1113,9 +1142,10 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
                          s.id, s.name, s.file_count, format_size(s.total_size), date_str);
         }
         std::println("\nTotal: {} snapshot(s)", snapshots.size());
+    return 0;
     }
 
-    void cmd_backup_restore(AppContext& ctx, const std::string& snapshot_id,
+    int cmd_backup_restore(AppContext& ctx, const std::string& snapshot_id,
                             const std::string& output_dir, const std::string& password) {
         ensure_vault(ctx);
         auto& cfg = ConfigManager::instance().get();
@@ -1124,7 +1154,7 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
             pass = resolve_password("");
             if (pass.empty()) {
                 print_error("Password cannot be empty when encryption is enabled");
-                return;
+                return 1;
             }
         }
 
@@ -1141,9 +1171,10 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         } else {
             print_error("Failed to restore snapshot: " + snapshot_id);
         }
+        return ok ? 0 : 1;
     }
 
-    void cmd_backup_prune(AppContext& ctx, int daily, int weekly, int monthly) {
+    int cmd_backup_prune(AppContext& ctx, int daily, int weekly, int monthly) {
         ensure_vault(ctx);
         BackupEngine engine(*ctx.vault, ctx.tg_client);
         RetentionPolicy pol;
@@ -1152,19 +1183,21 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         pol.monthly = monthly;
         if (engine.prune_snapshots(pol)) {
             print_success("Snapshots pruned according to retention policy.");
-        } else {
-            print_error("Failed to prune snapshots");
+            return 0;
         }
+        print_error("Failed to prune snapshots");
+        return 1;
     }
 
-    void cmd_backup_delete(AppContext& ctx, const std::string& snapshot_id) {
+    int cmd_backup_delete(AppContext& ctx, const std::string& snapshot_id) {
         ensure_vault(ctx);
         BackupEngine engine(*ctx.vault, ctx.tg_client);
         if (engine.delete_snapshot(snapshot_id)) {
             print_success("Snapshot deleted: " + snapshot_id);
-        } else {
-            print_error("Failed to delete snapshot: " + snapshot_id);
+            return 0;
         }
+        print_error("Failed to delete snapshot: " + snapshot_id);
+        return 1;
     }
 
     // ── Watch ─────────────────────────────────────────────────────────
@@ -1195,12 +1228,12 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         print_success(std::format("{} server stopped cleanly.", label));
     }
 
-    void cmd_watch(AppContext& ctx, const std::string& dir, const std::string& password,
+    int cmd_watch(AppContext& ctx, const std::string& dir, const std::string& password,
                    const std::vector<std::string>& exclusions) {
         ensure_vault(ctx);
         if (!std::filesystem::exists(dir) || !std::filesystem::is_directory(dir)) {
             print_error("Directory does not exist or is not a directory: " + dir);
-            return;
+            return 1;
         }
 
         auto& cfg = ConfigManager::instance().get();
@@ -1210,7 +1243,7 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
             opts.password = resolve_password(password);
             if (opts.password.empty()) {
                 print_error("Password cannot be empty when encryption is enabled");
-                return;
+                return 1;
             }
         }
         opts.compressed = cfg.compression;
@@ -1256,10 +1289,11 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         watcher.stop();
         std::signal(SIGINT, prev_handler);
         print_success("Watcher stopped cleanly.");
+    return 0;
     }
 
     // ── Advanced commands ─────────────────────────────────────────────
-    void cmd_mount(AppContext& ctx, const std::string& mountpoint, const std::string& password,
+    int cmd_mount(AppContext& ctx, const std::string& mountpoint, const std::string& password,
                    uint64_t cache_mb, bool read_only) {
 #if defined(TV_BUILD_FUSE)
         ensure_vault(ctx);
@@ -1274,13 +1308,16 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         TeleVaultFuse fuse(*ctx.vault);
         if (!fuse.mount(opts)) {
             print_error("Failed to mount FUSE filesystem.");
+            return 1;
         }
+        return 0;
 #else
         print_error("TeleVault was built without FUSE support.");
+        return 1;
 #endif
     }
 
-    void cmd_serve(AppContext& ctx, const std::string& host, uint16_t port,
+    int cmd_serve(AppContext& ctx, const std::string& host, uint16_t port,
                    const std::string& password, bool read_only) {
 #if defined(TV_BUILD_WEBDAV)
         ensure_vault(ctx);
@@ -1295,15 +1332,17 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         WebDAVServer server(*ctx.vault);
         if (!server.start(opts)) {
             print_error("Failed to start WebDAV server.");
-            return;
+            return 1;
         }
         serve_until_interrupted(server, "WebDAV");
+        return 0;
 #else
         print_error("TeleVault was built without WebDAV support.");
+        return 1;
 #endif
     }
 
-    void cmd_serve_s3(AppContext& ctx, const std::string& host, uint16_t port,
+    int cmd_serve_s3(AppContext& ctx, const std::string& host, uint16_t port,
                       const std::string& password) {
 #if defined(TV_BUILD_WEBDAV)
         ensure_vault(ctx);
@@ -1317,15 +1356,17 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         S3Server server(*ctx.vault);
         if (!server.start(opts)) {
             print_error("Failed to start S3 server.");
-            return;
+            return 1;
         }
         serve_until_interrupted(server, "S3");
+        return 0;
 #else
         print_error("TeleVault was built without WebDAV/S3 support.");
+        return 1;
 #endif
     }
 
-    void cmd_share(AppContext& ctx, const std::string& path, const std::string& host,
+    int cmd_share(AppContext& ctx, const std::string& path, const std::string& host,
                    uint16_t port, const std::string& expires_str, const std::string& pin,
                    const std::string& password) {
 #if defined(TV_BUILD_WEBDAV)
@@ -1357,14 +1398,14 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         auto meta = ctx.vault->get_file_info(path);
         if (!meta) {
             print_error("File not found in vault: " + path);
-            return;
+            return 1;
         }
         // The -p flag was previously accepted but silently dropped, so
         // shares of encrypted files always failed decrypt with HTTP 500.
         opts.password = resolve_password(password);
         if (meta->encrypted && opts.password.empty()) {
             print_error("Password required to share encrypted file");
-            return;
+            return 1;
         }
         // Preflight so a wrong password fails here, not per-request.
         {
@@ -1373,7 +1414,7 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
             if (!ctx.vault->read_byte_range(meta->name, 0, 0, vopts)) {
                 print_error("Cannot decrypt '" + meta->name +
                             "': wrong password or corrupted chunk.");
-                return;
+                return 1;
             }
         }
 
@@ -1392,12 +1433,14 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         }
 
         server.start(opts, true);
+        return 0;
 #else
         print_error("TeleVault was built without WebDAV/Share support.");
+        return 1;
 #endif
     }
 
-    void cmd_trash_list(AppContext& ctx, bool json_output = false) {
+    int cmd_trash_list(AppContext& ctx, bool json_output = false) {
         ensure_vault(ctx);
         auto trashed = ctx.vault->list_trash();
         if (json_output) {
@@ -1409,11 +1452,11 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
                 if (i < trashed.size() - 1) std::println(",");
             }
             std::println("]");
-            return;
+            return 0;
         }
         if (trashed.empty()) {
             print_info("Encrypted trash is empty.");
-            return;
+            return 0;
         }
 
         std::println("{:<40} {:<12} {:<24} {:<6}", "ORIGINAL PATH", "SIZE", "TRASHED AT", "VERSION");
@@ -1423,29 +1466,32 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
                          f.name, format_size(f.size), f.created_at, f.version);
         }
         print_info(std::format("Total trashed files: {}", trashed.size()));
+    return 0;
     }
 
-    void cmd_trash_empty(AppContext& ctx) {
+    int cmd_trash_empty(AppContext& ctx) {
         ensure_vault(ctx);
         size_t count = ctx.vault->empty_trash();
         print_success(std::format("Emptied trash: permanently removed {} files.", count));
+    return 0;
     }
 
-    void cmd_restore(AppContext& ctx, const std::string& path) {
+    int cmd_restore(AppContext& ctx, const std::string& path) {
         ensure_vault(ctx);
         if (ctx.vault->restore_file(path)) {
             print_success(std::format("Restored file from trash: {}", path));
-        } else {
-            print_error(std::format("Could not restore '{}' (file not found in trash).", path));
+            return 0;
         }
+        print_error(std::format("Could not restore '{}' (file not found in trash).", path));
+        return 1;
     }
 
-    void cmd_versions(AppContext& ctx, const std::string& path) {
+    int cmd_versions(AppContext& ctx, const std::string& path) {
         ensure_vault(ctx);
         auto fi = ctx.vault->get_file_info(path);
         if (!fi) {
             print_error("File not found in vault: " + path);
-            return;
+            return 1;
         }
         std::println("\033[1;36mVersions for '{}':\033[0m", path);
         std::println("  Version:      v{}", fi->version);
@@ -1453,16 +1499,17 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         std::println("  Created:      {}", fi->created_at);
         std::println("  Encrypted:    {}", fi->encrypted ? "Yes (AES-256-GCM)" : "No");
         std::println("  Chunks:       {}", fi->chunk_count());
+    return 0;
     }
 
-    void cmd_schedule_create(AppContext& ctx, const std::string& name, const std::string& path,
+    int cmd_schedule_create(AppContext& ctx, const std::string& name, const std::string& path,
                              const std::string& interval, const std::string& password,
                              bool incremental, const std::vector<std::string>& excludes, bool install) {
         ensure_vault(ctx);
         Interval iv = Interval::Daily;
         if (!interval_from_string(interval, iv)) {
             print_error("Invalid interval '" + interval + "' (use hourly, daily, weekly, monthly)");
-            return;
+            return 1;
         }
         ScheduleEntry e;
         e.name = name;
@@ -1477,13 +1524,13 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         e.exclude_patterns = excludes;
         if (install && e.password.empty()) {
             print_error("A password (-p or TELEVAULT_PASSWORD) is required to install a timer run.");
-            return;
+            return 1;
         }
 
         ScheduleManager mgr;
         if (!mgr.create(e)) {
             print_error("Failed to create schedule '" + name + "'");
-            return;
+            return 1;
         }
         print_success("Schedule '" + name + "' created (" + interval_to_string(iv) + ").");
         if (install) {
@@ -1496,14 +1543,15 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         } else {
             print_info("Run 'tvt schedule install " + name + "' to enable automatic runs.");
         }
+    return 0;
     }
 
-    void cmd_schedule_list(AppContext&) {
+    int cmd_schedule_list(AppContext&) {
         ScheduleManager mgr;
         auto entries = mgr.list();
         if (entries.empty()) {
             print_info("No schedules defined. Create one with 'tvt schedule create'.");
-            return;
+            return 0;
         }
         std::println("{:<20} {:<10} {:<30} {:<12}", "NAME", "INTERVAL", "PATH", "LAST RUN");
         std::println("{:-<20} {:-<10} {:-<30} {:-<12}", "", "", "", "");
@@ -1519,33 +1567,36 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
             }
             std::println("{:<20} {:<10} {:<30} {:<12}", e.name, interval_to_string(e.interval), e.path, last);
         }
+    return 0;
     }
 
-    void cmd_schedule_run(AppContext& ctx, const std::string& name) {
+    int cmd_schedule_run(AppContext& ctx, const std::string& name) {
         ensure_vault(ctx);
         ScheduleManager mgr;
         if (mgr.run(name, *ctx.vault, ctx.tg_client)) {
             print_success("Scheduled snapshot '" + name + "' completed.");
-        } else {
-            print_error("Scheduled run '" + name + "' failed.");
+            return 0;
         }
+        print_error("Scheduled run '" + name + "' failed.");
+        return 1;
     }
 
-    void cmd_schedule_remove(AppContext&, const std::string& name) {
+    int cmd_schedule_remove(AppContext&, const std::string& name) {
         ScheduleManager mgr;
         if (mgr.remove(name)) {
             print_success("Schedule '" + name + "' removed.");
-        } else {
-            print_error("Schedule '" + name + "' not found.");
+            return 0;
         }
+        print_error("Schedule '" + name + "' not found.");
+        return 1;
     }
 
-    void cmd_schedule_install(AppContext&, const std::string& name) {
+    int cmd_schedule_install(AppContext&, const std::string& name) {
         ScheduleManager mgr;
         ScheduleEntry e;
         if (!mgr.load(name, e)) {
             print_error("Schedule '" + name + "' not found.");
-            return;
+            return 1;
         }
         if (mgr.install_systemd_timer(e)) {
             print_success("Systemd timer installed and started.");
@@ -1553,41 +1604,43 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
             print_info("Cron fallback — add this line with 'crontab -e':");
             std::println("  {}", mgr.generate_cron_entry(e));
         }
+    return 0;
     }
 
-    void cmd_schedule_uninstall(AppContext&, const std::string& name) {
+    int cmd_schedule_uninstall(AppContext&, const std::string& name) {
         ScheduleManager mgr;
         if (mgr.uninstall_systemd_timer(name)) {
             print_success("Systemd timer removed.");
-        } else {
-            print_error("No timer found for schedule '" + name + "'.");
+            return 0;
         }
+        print_error("No timer found for schedule '" + name + "'.");
+        return 1;
     }
 
 } // anonymous namespace
 
-void build_cli(CLI::App& app, AppContext& ctx) {
+void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     app.description(std::format("TeleVault v{} — Encrypt → Chunk → Upload to Telegram", TELEVAULT_VERSION));
 
     // ── Auth subcommands ──────────────────────────────────────────────
     auto* login = app.add_subcommand("login", "Authenticate with Telegram");
     auto login_qr = std::make_shared<bool>(false);
     login->add_flag("--qr", *login_qr, "Log in by scanning a QR code (no SMS code needed)");
-    login->callback([&ctx, login_qr]() { cmd_login(ctx, *login_qr); });
+    login->callback([&ctx, login_qr]() { result_out = cmd_login(ctx, *login_qr); });
 
     auto* logout = app.add_subcommand("logout", "Clear stored session");
-    logout->callback([&ctx]() { cmd_logout(ctx); });
+    logout->callback([&ctx]() { result_out = cmd_logout(ctx); });
 
     auto* setup = app.add_subcommand("setup", "Configure storage channel");
-    setup->callback([&ctx]() { cmd_setup(ctx); });
+    setup->callback([&ctx]() { result_out = cmd_setup(ctx); });
 
     auto* channel = app.add_subcommand("channel", "Show current channel info");
-    channel->callback([&ctx]() { cmd_channel(ctx); });
+    channel->callback([&ctx]() { result_out = cmd_channel(ctx); });
 
     auto whoami_json = std::make_shared<bool>(false);
     auto* whoami = app.add_subcommand("whoami", "Show Telegram account info");
     whoami->add_flag("--json", *whoami_json, "JSON output");
-    whoami->callback([&ctx, whoami_json]() { cmd_whoami(ctx, *whoami_json); });
+    whoami->callback([&ctx, whoami_json]() { result_out = cmd_whoami(ctx, *whoami_json); });
 
     // ── File operation subcommands ────────────────────────────────────
     struct PushArgs {
@@ -1611,7 +1664,7 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     push->add_flag("--delta", push_args->delta, "Client-side delta sync (reuse unchanged chunks)");
     push->add_option("--shards", push_args->shards, "Additional storage channel IDs for RAID-0 striping");
     push->callback([&ctx, push_args]() {
-        cmd_push(ctx, push_args->path, push_args->password, push_args->recursive,
+        result_out = cmd_push(ctx, push_args->path, push_args->password, push_args->recursive,
                  push_args->resume, push_args->low, push_args->no_encryption,
                  push_args->delta, push_args->shards);
     });
@@ -1631,7 +1684,7 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     pull->add_flag("--resume", pull_args->resume, "Resume interrupted download");
     pull->add_flag("--low-resource", pull_args->low, "Low-resource mode");
     pull->callback([&ctx, pull_args]() {
-        cmd_pull(ctx, pull_args->path, pull_args->output, pull_args->password,
+        result_out = cmd_pull(ctx, pull_args->path, pull_args->output, pull_args->password,
                  pull_args->resume, pull_args->low);
     });
 
@@ -1645,7 +1698,7 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     ls->add_flag("--json", ls_args->json, "JSON output");
     ls->add_flag("-w,--wide", ls_args->wide, "Disable name truncation");
     ls->add_option("--sort", ls_args->sort, "Sort field (name, size)");
-    ls->callback([&ctx, ls_args]() { cmd_ls(ctx, ls_args->json, ls_args->sort, ls_args->wide); });
+    ls->callback([&ctx, ls_args]() { result_out = cmd_ls(ctx, ls_args->json, ls_args->sort, ls_args->wide); });
 
     struct CatArgs {
         std::string path;
@@ -1655,7 +1708,7 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     auto* cat = app.add_subcommand("cat", "Stream file to stdout");
     cat->add_option("path", cat_args->path, "File path in vault")->required();
     cat->add_option("-p,--password", cat_args->password, "Decryption password (or set TELEVAULT_PASSWORD)");
-    cat->callback([&ctx, cat_args]() { cmd_cat(ctx, cat_args->path, cat_args->password); });
+    cat->callback([&ctx, cat_args]() { result_out = cmd_cat(ctx, cat_args->path, cat_args->password); });
 
     struct FindArgs {
         std::string query;
@@ -1673,7 +1726,7 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     find->add_option("--min-size", find_args->min_size, "Filter by minimum file size in bytes");
     find->add_option("--max-size", find_args->max_size, "Filter by maximum file size in bytes");
     find->callback([&ctx, find_args]() {
-        cmd_find(ctx, find_args->query, find_args->json, find_args->ext, find_args->min_size, find_args->max_size);
+        result_out = cmd_find(ctx, find_args->query, find_args->json, find_args->ext, find_args->min_size, find_args->max_size);
     });
 
     // ── Streaming subcommand ──────────────────────────────────────────
@@ -1688,7 +1741,7 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     stream->add_option("--port", stream_args->port, "HTTP port (default: 8080)");
     stream->add_option("-p,--password", stream_args->password, "Decryption password (or set TELEVAULT_PASSWORD)");
     stream->callback([&ctx, stream_args]() {
-        cmd_stream(ctx, stream_args->path, stream_args->port, stream_args->password);
+        result_out = cmd_stream(ctx, stream_args->path, stream_args->port, stream_args->password);
     });
 
     // ── Completion subcommand ─────────────────────────────────────────
@@ -1699,12 +1752,12 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     auto* completion = app.add_subcommand("completion", "Generate shell autocompletion script (bash, zsh, fish)");
     completion->add_option("shell", comp_args->shell, "Shell type: bash, zsh, fish")->check(CLI::IsMember({"bash", "zsh", "fish"}));
     completion->callback([comp_args]() {
-        cmd_completion(comp_args->shell);
+        result_out = cmd_completion(comp_args->shell);
     });
 
     auto* complete_files = app.add_subcommand("__complete_files", "")->group("");
     complete_files->callback([&ctx]() {
-        cmd_complete_files(ctx);
+        result_out = cmd_complete_files(ctx);
     });
 
     struct InfoArgs {
@@ -1715,12 +1768,12 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     auto* info = app.add_subcommand("info", "Detailed file info");
     info->add_option("path", info_args->path, "File path in vault")->required();
     info->add_flag("--json", info_args->json, "JSON output");
-    info->callback([&ctx, info_args]() { cmd_info(ctx, info_args->path, info_args->json); });
+    info->callback([&ctx, info_args]() { result_out = cmd_info(ctx, info_args->path, info_args->json); });
 
     auto stat_json = std::make_shared<bool>(false);
     auto* stat = app.add_subcommand("stat", "Vault statistics");
     stat->add_flag("--json", *stat_json, "JSON output");
-    stat->callback([&ctx, stat_json]() { cmd_stat(ctx, *stat_json); });
+    stat->callback([&ctx, stat_json]() { result_out = cmd_stat(ctx, *stat_json); });
 
     struct RmArgs {
         std::string path;
@@ -1730,18 +1783,18 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     auto* rm = app.add_subcommand("rm", "Delete a file");
     rm->add_option("path", rm_args->path, "File path in vault")->required();
     rm->add_flag("--purge", rm_args->purge, "Permanently delete file instead of moving to trash");
-    rm->callback([&ctx, rm_args]() { cmd_rm(ctx, rm_args->path, rm_args->purge); });
+    rm->callback([&ctx, rm_args]() { result_out = cmd_rm(ctx, rm_args->path, rm_args->purge); });
 
     auto verify_path = std::make_shared<std::string>();
     auto* verify_cmd = app.add_subcommand("verify", "Verify file integrity");
     verify_cmd->add_option("path", *verify_path, "File path in vault")->required();
-    verify_cmd->callback([&ctx, verify_path]() { cmd_verify(ctx, *verify_path); });
+    verify_cmd->callback([&ctx, verify_path]() { result_out = cmd_verify(ctx, *verify_path); });
 
     auto* recover = app.add_subcommand("recover", "Reconstruct vault index from channel history");
-    recover->callback([&ctx]() { cmd_recover(ctx); });
+    recover->callback([&ctx]() { result_out = cmd_recover(ctx); });
 
     auto* sync_cmd = app.add_subcommand("sync", "Synchronize vault index across multiple machines");
-    sync_cmd->callback([&ctx]() { cmd_sync(ctx); });
+    sync_cmd->callback([&ctx]() { result_out = cmd_sync(ctx); });
 
     // ── GC ────────────────────────────────────────────────────────────
     struct GcArgs {
@@ -1752,16 +1805,16 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     auto* gc = app.add_subcommand("gc", "Garbage collection");
     gc->add_flag("--force", gc_args->force, "Actually delete orphans");
     gc->add_flag("--clean-partials", gc_args->clean, "Clean partial uploads");
-    gc->callback([&ctx, gc_args]() { cmd_gc(ctx, gc_args->force, gc_args->clean); });
+    gc->callback([&ctx, gc_args]() { result_out = cmd_gc(ctx, gc_args->force, gc_args->clean); });
 
     // ── TUI & GUI ─────────────────────────────────────────────────────
     auto* tui = app.add_subcommand("tui", "Launch terminal UI");
     auto tui_demo = std::make_shared<bool>(false);
     tui->add_flag("--demo", *tui_demo, "Launch in offline demo mode with sample files");
-    tui->callback([&ctx, tui_demo]() { cmd_tui(ctx, *tui_demo); });
+    tui->callback([&ctx, tui_demo]() { result_out = cmd_tui(ctx, *tui_demo); });
 
     auto* gui = app.add_subcommand("gui", "Launch desktop GUI application");
-    gui->callback([]() { cmd_gui(); });
+    gui->callback([]() { result_out = cmd_gui(); });
 
     // ── Preview ───────────────────────────────────────────────────────
     struct PreviewArgs {
@@ -1772,7 +1825,7 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     auto* preview = app.add_subcommand("preview", "Preview a file");
     preview->add_option("path", prev_args->path, "File path in vault or local file")->required();
     preview->add_option("-p,--password", prev_args->password, "Decryption password (or set TELEVAULT_PASSWORD)");
-    preview->callback([&ctx, prev_args]() { cmd_preview(ctx, prev_args->path, prev_args->password); });
+    preview->callback([&ctx, prev_args]() { result_out = cmd_preview(ctx, prev_args->path, prev_args->password); });
 
     // ── Advanced subcommands ──────────────────────────────────────────
     struct MountArgs {
@@ -1788,7 +1841,7 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     mount->add_option("--cache-size", mount_args->cache_mb, "Chunk cache size in MB (default: 256)");
     mount->add_flag("--read-only", mount_args->read_only, "Mount as read-only (default: true)");
     mount->callback([&ctx, mount_args]() {
-        cmd_mount(ctx, mount_args->mountpoint, mount_args->password, mount_args->cache_mb, mount_args->read_only);
+        result_out = cmd_mount(ctx, mount_args->mountpoint, mount_args->password, mount_args->cache_mb, mount_args->read_only);
     });
 
     struct ServeArgs {
@@ -1804,7 +1857,7 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     serve->add_option("--password", serve_args->password, "Decryption password");
     serve->add_flag("--read-only", serve_args->read_only, "Read only mode (default: true)");
     serve->callback([&ctx, serve_args]() {
-        cmd_serve(ctx, serve_args->host, serve_args->port, serve_args->password, serve_args->read_only);
+        result_out = cmd_serve(ctx, serve_args->host, serve_args->port, serve_args->password, serve_args->read_only);
     });
 
     struct S3Args {
@@ -1818,7 +1871,7 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     s3->add_option("-p,--port", s3_args->port, "Port number (default: 9000)");
     s3->add_option("--password", s3_args->password, "Encryption/decryption password");
     s3->callback([&ctx, s3_args]() {
-        cmd_serve_s3(ctx, s3_args->host, s3_args->port, s3_args->password);
+        result_out = cmd_serve_s3(ctx, s3_args->host, s3_args->port, s3_args->password);
     });
 
     struct ShareArgs {
@@ -1838,16 +1891,16 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     share->add_option("--pin", share_args->pin, "Optional PIN code protection");
     share->add_option("-p,--password", share_args->password, "Decryption password");
     share->callback([&ctx, share_args]() {
-        cmd_share(ctx, share_args->path, share_args->host, share_args->port, share_args->expires, share_args->pin, share_args->password);
+        result_out = cmd_share(ctx, share_args->path, share_args->host, share_args->port, share_args->expires, share_args->pin, share_args->password);
     });
 
     auto* trash = app.add_subcommand("trash", "Encrypted trash bin management");
     auto trash_json = std::make_shared<bool>(false);
     auto* trash_list = trash->add_subcommand("list", "List files in trash");
     trash_list->add_flag("--json", *trash_json, "JSON output");
-    trash_list->callback([&ctx, trash_json]() { cmd_trash_list(ctx, *trash_json); });
+    trash_list->callback([&ctx, trash_json]() { result_out = cmd_trash_list(ctx, *trash_json); });
     auto* trash_empty = trash->add_subcommand("empty", "Permanently remove all files in trash");
-    trash_empty->callback([&ctx]() { cmd_trash_empty(ctx); });
+    trash_empty->callback([&ctx]() { result_out = cmd_trash_empty(ctx); });
     // NOTE: no group-level callback here on purpose — CLI11 also runs the
     // parent callback when a subcommand matches, which printed the trash
     // table twice for `tvt trash list`.
@@ -1855,12 +1908,12 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     auto restore_path = std::make_shared<std::string>();
     auto* restore = app.add_subcommand("restore", "Restore file from encrypted trash");
     restore->add_option("path", *restore_path, "File path to restore")->required();
-    restore->callback([&ctx, restore_path]() { cmd_restore(ctx, *restore_path); });
+    restore->callback([&ctx, restore_path]() { result_out = cmd_restore(ctx, *restore_path); });
 
     auto versions_path = std::make_shared<std::string>();
     auto* versions = app.add_subcommand("versions", "List file version history");
     versions->add_option("path", *versions_path, "File path in vault")->required();
-    versions->callback([&ctx, versions_path]() { cmd_versions(ctx, *versions_path); });
+    versions->callback([&ctx, versions_path]() { result_out = cmd_versions(ctx, *versions_path); });
 
     auto* backup = app.add_subcommand("backup", "Snapshot backup management");
     backup->require_subcommand(1);
@@ -1878,11 +1931,11 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     bk_create->add_option("-p,--password", bc_args->password, "Encryption password (or set TELEVAULT_PASSWORD)");
     bk_create->add_flag("--incremental", bc_args->incremental, "Incremental snapshot");
     bk_create->callback([&ctx, bc_args]() {
-        cmd_backup_create(ctx, bc_args->paths, bc_args->name, bc_args->password, bc_args->incremental);
+        result_out = cmd_backup_create(ctx, bc_args->paths, bc_args->name, bc_args->password, bc_args->incremental);
     });
 
     auto* bk_list = backup->add_subcommand("list", "List snapshots");
-    bk_list->callback([&ctx]() { cmd_backup_list(ctx); });
+    bk_list->callback([&ctx]() { result_out = cmd_backup_list(ctx); });
 
     struct BackupRestoreArgs {
         std::string id;
@@ -1895,7 +1948,7 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     bk_restore->add_option("-o,--output", br_args->output, "Output directory (default: current directory)");
     bk_restore->add_option("-p,--password", br_args->password, "Decryption password (or set TELEVAULT_PASSWORD)");
     bk_restore->callback([&ctx, br_args]() {
-        cmd_backup_restore(ctx, br_args->id, br_args->output, br_args->password);
+        result_out = cmd_backup_restore(ctx, br_args->id, br_args->output, br_args->password);
     });
 
     struct BackupPruneArgs {
@@ -1909,7 +1962,7 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     bk_prune->add_option("--keep-weekly", bp_args->weekly, "Keep weekly snapshots (default: 4)");
     bk_prune->add_option("--keep-monthly", bp_args->monthly, "Keep monthly snapshots (default: 6)");
     bk_prune->callback([&ctx, bp_args]() {
-        cmd_backup_prune(ctx, bp_args->daily, bp_args->weekly, bp_args->monthly);
+        result_out = cmd_backup_prune(ctx, bp_args->daily, bp_args->weekly, bp_args->monthly);
     });
 
     struct BackupDeleteArgs {
@@ -1919,7 +1972,7 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     auto* bk_del = backup->add_subcommand("delete", "Delete a snapshot");
     bk_del->alias("rm");
     bk_del->add_option("id", bd_args->id, "Snapshot ID")->required();
-    bk_del->callback([&ctx, bd_args]() { cmd_backup_delete(ctx, bd_args->id); });
+    bk_del->callback([&ctx, bd_args]() { result_out = cmd_backup_delete(ctx, bd_args->id); });
 
     auto* schedule = app.add_subcommand("schedule", "Backup scheduling");
     schedule->require_subcommand(1);
@@ -1945,33 +1998,33 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     sc_create->add_option("--exclude", sc_args->excludes, "Exclude pattern (repeatable)");
     sc_create->add_flag("--no-install", sc_args->no_install, "Only save the schedule, do not install the timer");
     sc_create->callback([&ctx, sc_args]() {
-        cmd_schedule_create(ctx, sc_args->name, sc_args->path, sc_args->interval,
+        result_out = cmd_schedule_create(ctx, sc_args->name, sc_args->path, sc_args->interval,
                             sc_args->password, !sc_args->full, sc_args->excludes,
                             !sc_args->no_install);
     });
 
     auto* sc_list = schedule->add_subcommand("list", "List schedules");
-    sc_list->callback([&ctx]() { cmd_schedule_list(ctx); });
+    sc_list->callback([&ctx]() { result_out = cmd_schedule_list(ctx); });
 
     auto sc_name = std::make_shared<std::string>();
     auto* sc_run = schedule->add_subcommand("run", "Run a schedule now");
     sc_run->add_option("name", *sc_name, "Schedule name")->required();
-    sc_run->callback([&ctx, sc_name]() { cmd_schedule_run(ctx, *sc_name); });
+    sc_run->callback([&ctx, sc_name]() { result_out = cmd_schedule_run(ctx, *sc_name); });
 
     auto sc_rm = std::make_shared<std::string>();
     auto* sc_remove = schedule->add_subcommand("remove", "Delete a schedule");
     sc_remove->add_option("name", *sc_rm, "Schedule name")->required();
-    sc_remove->callback([&ctx, sc_rm]() { cmd_schedule_remove(ctx, *sc_rm); });
+    sc_remove->callback([&ctx, sc_rm]() { result_out = cmd_schedule_remove(ctx, *sc_rm); });
 
     auto sc_in = std::make_shared<std::string>();
     auto* sc_install = schedule->add_subcommand("install", "Install systemd timer (or show cron line)");
     sc_install->add_option("name", *sc_in, "Schedule name")->required();
-    sc_install->callback([&ctx, sc_in]() { cmd_schedule_install(ctx, *sc_in); });
+    sc_install->callback([&ctx, sc_in]() { result_out = cmd_schedule_install(ctx, *sc_in); });
 
     auto sc_un = std::make_shared<std::string>();
     auto* sc_uninstall = schedule->add_subcommand("uninstall", "Remove systemd timer");
     sc_uninstall->add_option("name", *sc_un, "Schedule name")->required();
-    sc_uninstall->callback([&ctx, sc_un]() { cmd_schedule_uninstall(ctx, *sc_un); });
+    sc_uninstall->callback([&ctx, sc_un]() { result_out = cmd_schedule_uninstall(ctx, *sc_un); });
 
     struct WatchArgs {
         std::string dir;
@@ -1984,7 +2037,7 @@ void build_cli(CLI::App& app, AppContext& ctx) {
     watch->add_option("-p,--password", watch_args->password, "Encryption password (or set TELEVAULT_PASSWORD)");
     watch->add_option("--exclude", watch_args->exclusions, "Patterns to exclude from watching");
     watch->callback([&ctx, watch_args]() {
-        cmd_watch(ctx, watch_args->dir, watch_args->password, watch_args->exclusions);
+        result_out = cmd_watch(ctx, watch_args->dir, watch_args->password, watch_args->exclusions);
     });
 }
 
