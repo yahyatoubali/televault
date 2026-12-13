@@ -16,6 +16,14 @@ add_tv_test(test_m2_stress)
 add_tv_test(test_schedule)
 add_tv_test(test_gc)
 add_tv_test(test_qr)
+# F-13(e) Seam B spike: drives a real TelegramClient over a scripted
+# TDLib boundary — only meaningful in the TDLib build.
+if(TV_BUILD_TDLIB)
+    add_executable(test_td_boundary_spike test_td_boundary_spike.cpp)
+    target_include_directories(test_td_boundary_spike PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(test_td_boundary_spike PRIVATE tv_app tv_core GTest::gtest_main pthread)
+    add_test(NAME test_td_boundary_spike COMMAND test_td_boundary_spike)
+endif()
 # ScheduleManager::run() drives BackupEngine, and gc drives TeleVault /
 # TelegramClient. Those live in tv_app (real defs with TDLib, stubs
 # without), so link it unconditionally — CI builds with TDLib off.

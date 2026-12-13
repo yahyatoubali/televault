@@ -21,9 +21,16 @@ namespace tv {
 using AuthCodeCallback = std::function<std::string()>;
 using AuthPasswordCallback = std::function<std::string()>;
 
+// F-13(e) Seam B: the TDLib query boundary (defined in td_boundary.hpp,
+// which is TDLib-heavy and included only where TDLib is linked).
+class TdBoundary;
+
 class TelegramClient : public ITelegramTransport {
 public:
     TelegramClient();
+    // Seam B injection: run this client over a scripted boundary
+    // instead of a real td::Client (fault-injection tests).
+    explicit TelegramClient(std::unique_ptr<TdBoundary> boundary);
     ~TelegramClient() override;
 
     TelegramClient(const TelegramClient&) = delete;
