@@ -16,10 +16,12 @@ and the flake protocol (repeat-until-fail) applies to suites built on
 this driver.
 """
 
+import atexit
 import fcntl
 import os
 import pty
 import select
+import signal
 import struct
 import sys
 import termios
@@ -28,6 +30,26 @@ import time
 
 class PtyFailure(AssertionError):
     pass
+
+
+# Live sessions, reaped at interpreter exit. A scenario that fails
+# raises before its quit()/close() path runs; without this, the
+# child is orphaned (PPID 1) and — the app ignoring SIGHUP once its
+# terminal is gone — spins indefinitely. Four such orphans from the
+# F-28 branch-time runs were found burning ~85% CPU each during the
+# F-28 re-run (Test & QA, 13 Dec).
+_LIVE_SESSIONS = set()
+
+
+def _reap_live_sessions():
+    for s in list(_LIVE_SESSIONS):
+        try:
+            s.close()
+        except Exception:
+            pass
+
+
+atexit.register(_reap_live_sessions)
 
 
 class PtySession:
@@ -41,6 +63,8 @@ class PtySession:
         self.pid, self.master = pty.fork()
         if self.pid == 0:  # child
             os.execvpe(argv[0], argv, merged_env)
+        self._closed = False
+        _LIVE_SESSIONS.add(self)
         self.resize(rows, cols)
 
     def resize(self, rows, cols):
@@ -84,15 +108,52 @@ class PtySession:
                 )
 
     def close(self):
+        """Close the session and REAP the child, always.
+
+        The old close() waited with a blocking waitpid and was never
+        called at all on scenario failure paths — children that
+        ignored the terminal's SIGHUP (or a 'q' that never came)
+        leaked as spinning orphans. Now: close the master, then
+        escalate SIGHUP -> SIGTERM -> SIGKILL with bounded WNOHANG
+        polls, so close() terminates the child within ~1.5 s worst
+        case and never blocks indefinitely. Idempotent.
+        """
+        if getattr(self, "_closed", True):
+            return None
+        self._closed = True
+        _LIVE_SESSIONS.discard(self)
         try:
             os.close(self.master)
         except OSError:
             pass
-        try:
-            _, status = os.waitpid(self.pid, 0)
-            return os.waitstatus_to_exitcode(status)
-        except ChildProcessError:
-            return None
+
+        def _poll():
+            try:
+                pid, status = os.waitpid(self.pid, os.WNOHANG)
+            except ChildProcessError:
+                return True, None
+            if pid == self.pid:
+                return True, os.waitstatus_to_exitcode(status)
+            return False, None
+
+        done, rc = _poll()
+        if done:
+            return rc
+        for sig, grace in ((signal.SIGHUP, 0.5),
+                           (signal.SIGTERM, 0.5),
+                           (signal.SIGKILL, 0.5)):
+            try:
+                os.kill(self.pid, sig)
+            except ProcessLookupError:
+                pass
+            deadline = time.monotonic() + grace
+            while time.monotonic() < deadline:
+                done, rc = _poll()
+                if done:
+                    return rc
+                time.sleep(0.05)
+        done, rc = _poll()
+        return rc if done else None
 
 
 def self_test():
@@ -118,6 +179,30 @@ def self_test():
         s.expect("137")
     finally:
         s.close()
+
+    # 3. Reaping: a child that ignores SIGHUP and SIGTERM must still
+    # be terminated and reaped by close() (the orphan regression —
+    # F-28 re-run, 13 Dec: leaked scenario children spun at ~85% CPU
+    # under PPID 1). Bounded: close() must return promptly.
+    stubborn = (
+        "import signal,time;"
+        "signal.signal(signal.SIGHUP, signal.SIG_IGN);"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+        "print('stubborn-ready', flush=True);"
+        "time.sleep(60)"
+    )
+    s = PtySession([sys.executable, "-c", stubborn])
+    s.expect("stubborn-ready")
+    pid = s.pid
+    t0 = time.monotonic()
+    s.close()
+    elapsed = time.monotonic() - t0
+    assert elapsed < 5.0, f"close() took {elapsed:.1f}s on a stubborn child"
+    try:
+        os.kill(pid, 0)
+        raise AssertionError(f"child {pid} still exists after close()")
+    except ProcessLookupError:
+        pass
     print("PASS self_test")
     return 0
 
