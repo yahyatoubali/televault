@@ -33,11 +33,12 @@ struct ChunkFixture {
         fs::create_directories(root);
         ::setenv("XDG_CONFIG_HOME", root.c_str(), 1);
         ::setenv("XDG_DATA_HOME", root.c_str(), 1);
-        auto& cfg = ConfigManager::instance().get();
+        auto cfg = ConfigManager::instance().get();  // copy: get() is const
         cfg.channel_id = -1001234567890LL;
         cfg.chunk_size = chunk_size;
         cfg.encryption = true;
         cfg.compression = true;
+        ConfigManager::instance().set(cfg);
         fake.set_channel(cfg.channel_id);
         vault = std::make_unique<TeleVault>(fake);
     }
