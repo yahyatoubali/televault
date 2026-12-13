@@ -559,12 +559,13 @@ public:
                         case tda::chatMemberStatusAdministrator::ID: {
                             props.status = MemberStatus::Administrator;
                             auto& st = static_cast<tda::chatMemberStatusAdministrator&>(*member.status_);
-                            if (st.rights_) {
-                                props.can_post = st.rights_->can_post_messages_;
-                                props.can_edit = st.rights_->can_edit_messages_;
-                                props.can_delete = st.rights_->can_delete_messages_;
-                                props.can_pin = st.rights_->can_pin_messages_;
-                            }
+                            // TDLib 1.8.0 (pinned): the rights are direct
+                            // bool fields on the status — the rights_
+                            // object arrived in a later TDLib.
+                            props.can_post = st.can_post_messages_;
+                            props.can_edit = st.can_edit_messages_;
+                            props.can_delete = st.can_delete_messages_;
+                            props.can_pin = st.can_pin_messages_;
                             break;
                         }
                         case tda::chatMemberStatusMember::ID: props.status = MemberStatus::Member; break;
