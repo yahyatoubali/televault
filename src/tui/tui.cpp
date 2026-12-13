@@ -640,6 +640,24 @@ public:
         workers_.emplace_back(std::forward<F>(fn));
     }
 
+    // F-32: post a worker completion so it PAINTS. A completion posted
+    // as a bare Closure never reaches the screen on its own: FTXUI
+    // v5.0.0's HandleTask runs a Closure without invalidating the
+    // frame (F-31), RunOnce draws only when invalidated, and this app
+    // requests no animation frames — the completion lands in state
+    // and waits for an unrelated event. Post the Closure AND the
+    // Event::Custom that invalidates: queue order is FIFO, so the
+    // closure's state is in place before the Draw the event triggers,
+    // in one drain cycle or two. Every worker completion in this file
+    // goes through here; a bare screen.Post(closure) reintroduces
+    // F-32. (Progress posts are not completions and stay as they are:
+    // they already post Event::Custom, which is why progress always
+    // painted and only the tail stranded.)
+    static void post_completion(ftxui::ScreenInteractive& screen, ftxui::Closure closure) {
+        screen.Post(std::move(closure));
+        screen.Post(ftxui::Event::Custom);
+    }
+
     void setup_demo_files() {
         files_ = {
             FileEntry{
@@ -829,7 +847,7 @@ public:
                     }
                 }
 
-                screen.Post([this, success, path_to_push] {
+                post_completion(screen, [this, success, path_to_push] {
                     upload_state_.running = false;
                     if (success) {
                         std::error_code ec;
@@ -923,7 +941,7 @@ public:
                     }
                 }
 
-                screen.Post([this, success, vault_name, out_dest] {
+                post_completion(screen, [this, success, vault_name, out_dest] {
                     download_state_.running = false;
                     if (success) {
                         status_message_ = std::format("✓ Downloaded '{}' to '{}'", vault_name, out_dest);
@@ -1019,7 +1037,7 @@ public:
                 auth_in_progress = true;
                 add_worker([this, &auth_status, &auth_in_progress, &screen] {
                     bool ok = ctx_->tg_client.login_qr([]() { return ""; });
-                    screen.Post([this, ok, &auth_status, &auth_in_progress] {
+                    post_completion(screen, [this, ok, &auth_status, &auth_in_progress] {
                         auth_in_progress = false;
                         if (ok) {
                             (void)ctx_->ensure_vault();
@@ -1051,7 +1069,7 @@ public:
                 std::string pw = auth_password;
                 add_worker([this, ph, cd, pw, &auth_status, &auth_in_progress, &screen] {
                     bool ok = ctx_->tg_client.login([cd]() { return cd; }, [pw]() { return pw; });
-                    screen.Post([this, ok, &auth_status, &auth_in_progress] {
+                    post_completion(screen, [this, ok, &auth_status, &auth_in_progress] {
                         auth_in_progress = false;
                         if (ok) {
                             (void)ctx_->ensure_vault();
@@ -1133,7 +1151,7 @@ public:
                     }
                 }
 
-                screen.Post([this, ok, fname, local_temp] {
+                post_completion(screen, [this, ok, fname, local_temp] {
                     if (ok) {
                         launch_external_async(get_default_opener_command(local_temp.string()));
                         status_message_ = "✓ Opened '" + fname + "' with default app";
@@ -1173,7 +1191,7 @@ public:
             add_worker([this, vpath, &screen] {
                 if (demo_mode_ || !vault_) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(50));
-                    screen.Post([this, vpath] {
+                    post_completion(screen, [this, vpath] {
                         preview_state_.preview_loading = false;
                         std::string sample = std::format(
                             "# TeleVault Preview: {}\n\n"
@@ -1200,7 +1218,7 @@ public:
                     chunk0 = std::nullopt;
                 }
 
-                screen.Post([this, vpath, chunk0] {
+                post_completion(screen, [this, vpath, chunk0] {
                     preview_state_.preview_loading = false;
                     if (!chunk0 || chunk0->empty()) {
                         preview_state_.set_preview(vpath, "Preview unavailable or encrypted. Use Download to decrypt.");
@@ -1273,7 +1291,7 @@ public:
                     std::this_thread::sleep_for(std::chrono::milliseconds(50));
                 }
 
-                screen.Post([this, ok, name] {
+                post_completion(screen, [this, ok, name] {
                     if (ok) {
                         status_message_ = "✓ Integrity verified (Blake3 hash valid): " + name;
                     } else {
@@ -1297,7 +1315,7 @@ public:
                     std::this_thread::sleep_for(std::chrono::milliseconds(50));
                 }
 
-                screen.Post([this, ok] {
+                post_completion(screen, [this, ok] {
                     refresh_files();
                     if (ok) {
                         status_message_ = std::format("✓ Synced with Telegram: {} files active", files_.size());
