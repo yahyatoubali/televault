@@ -35,13 +35,18 @@ struct IntegrityFixture {
         fs::create_directories(root);
         ::setenv("XDG_CONFIG_HOME", root.c_str(), 1);
         ::setenv("XDG_DATA_HOME", root.c_str(), 1);
-        auto& cfg = ConfigManager::instance().get();
+        auto cfg = ConfigManager::instance().get();  // copy: get() is const
         cfg.channel_id = CHAT;
         cfg.chunk_size = 64 * 1024;
         cfg.encryption = true;
         cfg.compression = true;
+        ConfigManager::instance().set(cfg);
         fake.set_channel(CHAT);
         vault = std::make_unique<TeleVault>(fake);
+        // Production flow (the CLI) initializes the vault — loading
+        // the index — before any push; without it push dereferences
+        // a null index manager (gate-build segfault, seam-f8 run).
+        EXPECT_TRUE(vault->initialize(CHAT));
     }
     ~IntegrityFixture() { fs::remove_all(root); }
 
