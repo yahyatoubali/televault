@@ -1846,18 +1846,18 @@ public:
                         return true;
                     }
                 }
-                if (event == Event::Character('q') || event == Event::Character('Q') ||
-                    event.input() == "\x1bq" || event.input() == "\x1b\x1bq") {
-                    if (!upload_state_.running && !download_state_.running) {
-                        screen.Exit();
-                        return true;
-                    }
-                }
+                // F-30: no 'q' handling here. Characters inside a modal
+                // belong to the modal's components — a path or password
+                // containing 'q' must not quit the application. Escape
+                // above is the modal's close.
                 return false;
             }
 
             // Global Keybindings in Main view
-            if (event == Event::Character('q') || event == Event::Character('Q')) {
+            // F-30: 'q' quits only when not typing in the search box —
+            // the same guard the single-key shortcuts below already carry.
+            if (focus_area_ != ActiveFocusArea::Search &&
+                (event == Event::Character('q') || event == Event::Character('Q'))) {
                 screen.Exit();
                 return true;
             }
