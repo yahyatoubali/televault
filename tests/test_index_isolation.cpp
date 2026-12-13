@@ -382,10 +382,15 @@ TEST_F(IndexIsolation, Iso09InterleavedOperations) {
     EXPECT_TRUE(nlohmann::json::parse(fake->find(VAULT_MSG)->text)["files"].contains("fileC"));
 
     // 3. backup prune (keep everything)
+    // F-14a alignment: this step used to express "keep everything"
+    // by setting the alias fields (daily/weekly/monthly) to huge
+    // values. Retention now reads keep_* only — the aliases are
+    // deprecated-for-read, so that construction silently became
+    // the default {7,4,6} policy and pruned snap1 (same-day
+    // bucket, not the newest). keep_all is the correct post-F-14
+    // way to say "keep everything".
     RetentionPolicy keep_everything;
-    keep_everything.daily = 36500;
-    keep_everything.weekly = 5200;
-    keep_everything.monthly = 1200;
+    keep_everything.keep_all = true;
     std::string vault_after_save = fake->find(VAULT_MSG)->text;
     ASSERT_TRUE(engine.prune_snapshots(keep_everything));
     EXPECT_EQ(fake->find(VAULT_MSG)->text, vault_after_save);
