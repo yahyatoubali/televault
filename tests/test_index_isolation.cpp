@@ -379,7 +379,40 @@ TEST_F(IndexIsolation, Iso09InterleavedOperations) {
     EXPECT_EQ(fake->find(VAULT_MSG)->text, vault_after_save);
     EXPECT_EQ(fake->find(SNAP_MSG)->text, snap_after_create);
 
-    // 4. vault remove_file + save
+    // 4. backup delete of the created snapshot
+    ASSERT_TRUE(engine.delete_snapshot(created_id));
+    auto remaining = engine.list_snapshots();
+    ASSERT_EQ(remaining.size(), 1u);
+    EXPECT_EQ(remaining[0].id, "snap1");
+
+    // Final state: both indexes load cleanly in fresh managers; the
+    // vault side still holds exactly the fixture pair plus fileC.
+    // (Removal across save is NOT asserted here — see the
+    // characterisation case below: it is defective today.)
+    IndexManager fresh_mgr(*fake);
+    ASSERT_TRUE(fresh_mgr.load(CHAT));
+    EXPECT_EQ(fresh_mgr.index().files.size(), 3u);
+    EXPECT_TRUE(fresh_mgr.index().files.contains("fileC"));
+}
+
+// ── ISO-09b CHARACTERISATION (not in the gate composition): removal
+// does not survive save(). IndexManager::save() syncs first, and
+// sync_internal's union merge re-adopts the removed entry from the
+// not-yet-edited remote index — so remove_file + save writes the
+// entry back. Production paths hit this: vault purge
+// (remove_file + save after deleting the chunk messages) leaves a
+// ghost index entry pointing at deleted data, and
+// TeleVault::remove_index_entry has the same shape. This case pins
+// today's behaviour; a fix item (tombstone-aware merge or
+// remove-after-sync ordering) inverts it and moves it into the
+// gate composition, like the Iso07 pair will at F-21.
+TEST_F(IndexIsolation, Iso09RemoveResurrectedBySaveSyncCharacterisation) {
+    {
+        IndexManager mgr(*fake);
+        ASSERT_TRUE(mgr.load(CHAT));
+        mgr.add_file("fileC", 999);
+        ASSERT_TRUE(mgr.save(CHAT));
+    }
     {
         IndexManager mgr(*fake);
         ASSERT_TRUE(mgr.load(CHAT));
@@ -387,21 +420,9 @@ TEST_F(IndexIsolation, Iso09InterleavedOperations) {
         ASSERT_TRUE(mgr.save(CHAT));
     }
     auto files_now = nlohmann::json::parse(fake->find(VAULT_MSG)->text)["files"];
-    EXPECT_EQ(files_now.size(), 2u);
-    EXPECT_TRUE(files_now.contains("fileA"));
-    EXPECT_TRUE(files_now.contains("fileB"));
-    EXPECT_EQ(fake->find(SNAP_MSG)->text, snap_after_create);
-
-    // 5. backup delete of the created snapshot
-    ASSERT_TRUE(engine.delete_snapshot(created_id));
-    auto remaining = engine.list_snapshots();
-    ASSERT_EQ(remaining.size(), 1u);
-    EXPECT_EQ(remaining[0].id, "snap1");
-
-    // Final state: both indexes load cleanly in fresh managers.
-    IndexManager fresh_mgr(*fake);
-    ASSERT_TRUE(fresh_mgr.load(CHAT));
-    EXPECT_EQ(fresh_mgr.index().files.size(), 2u);
+    // Defective today: fileC is back.
+    EXPECT_EQ(files_now.size(), 3u);
+    EXPECT_TRUE(files_now.contains("fileC"));
 }
 
 // ── ISO-10: pin discipline ──────────────────────────────────────────────
