@@ -169,8 +169,16 @@ public:
 
         try {
             auto const address = net::ip::make_address(opts_.host);
-            acceptor_ = std::make_unique<tcp::acceptor>(ioc_, tcp::endpoint{address, opts_.port});
+            // Open, set SO_REUSEADDR, then bind — in that order. The
+            // previous code bound inside the acceptor constructor and
+            // set the option afterwards, too late for a listener whose
+            // port still had TIME_WAIT sockets from a previous run
+            // (found by the F-11 suite re-binding a just-used port).
+            acceptor_ = std::make_unique<tcp::acceptor>(ioc_);
+            acceptor_->open(address.is_v6() ? tcp::v6() : tcp::v4());
             acceptor_->set_option(net::socket_base::reuse_address(true));
+            acceptor_->bind(tcp::endpoint{address, opts_.port});
+            acceptor_->listen(net::socket_base::max_listen_connections);
         } catch (const std::exception& e) {
             spdlog::error("ShareServer failed to bind {}:{}: {}", opts_.host, opts_.port, e.what());
             return false;
@@ -219,6 +227,14 @@ public:
             thread_->join();
         }
         thread_.reset();
+
+        // Drain detached connection handlers before returning, so the
+        // Impl (destroyed after stop()) is never freed under a live
+        // handler. Bounded: a handler stuck on a dead peer must not
+        // hang shutdown forever.
+        for (int i = 0; i < 2000 && active_handlers_.load() > 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
     }
 
     [[nodiscard]] std::string share_url() const {
@@ -242,7 +258,20 @@ public:
         }
     }
 
+    // Detached per-connection threads capture this Impl; stop() must
+    // not let the Impl be destroyed under a live handler (found by
+    // the F-11 suite: the stop() wake-up connection's own handler
+    // raced teardown into a double free). Counted here, drained in
+    // stop().
+    std::atomic<int> active_handlers_{0};
+    struct HandlerGuard {
+        std::atomic<int>& n;
+        explicit HandlerGuard(std::atomic<int>& c) : n(c) { n.fetch_add(1); }
+        ~HandlerGuard() { n.fetch_sub(1); }
+    };
+
     void handle_connection(tcp::socket socket) {
+        HandlerGuard guard(active_handlers_);
         beast::error_code ec;
         beast::flat_buffer buffer;
         http::request<http::string_body> req;
