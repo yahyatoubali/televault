@@ -502,6 +502,70 @@ public:
     }
 
     // ── Download pipeline (Atomic write with temporary swap) ────────
+    // ── F-12: the ONE chunk fetch + verify + decode sequence ─────────
+    // Every read path (pull, cat, read_first_chunk, read_byte_range)
+    // goes through these two helpers so the paths cannot drift again.
+    // fetch_chunk_ciphertext is the shared synchronous download prelude
+    // (pull keeps its async in-flight pipeline and only shares the
+    // decode half). A nullopt from fetch means a download *miss*
+    // (message/file unavailable) — callers keep their existing
+    // miss behaviour. A nullopt from decode_chunk_verified means the
+    // chunk FAILED verification or decoding — callers fail closed.
+    std::optional<std::vector<uint8_t>> fetch_chunk_ciphertext(const FileMetadata& meta, const ChunkInfo& ci) {
+        int64_t chunk_channel = (ci.channel_id != 0) ? ci.channel_id : channel_id_;
+        int64_t chunk_mid = (ci.message_id != 0) ? ci.message_id : meta.metadata_message_id;
+        if (!tg.download_file_by_message(chunk_channel, chunk_mid)) return std::nullopt;
+        auto msg = tg.get_message(chunk_channel, chunk_mid);
+        auto finfo = tg.get_file_info(msg.file_id);
+        if (!finfo || finfo->local_path.empty()) return std::nullopt;
+        std::ifstream f(finfo->local_path, std::ios::binary);
+        if (!f) return std::nullopt;
+        return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)),
+                                    std::istreambuf_iterator<char>());
+    }
+
+    // Verify + decode one chunk's ciphertext, in pull's order:
+    // (1) ciphertext hash vs ci.hash BEFORE decrypt (unconditional,
+    // exactly as pull has always done); (2) decrypt — the
+    // password/master_key branch logic preserved verbatim (the
+    // master_key branch's fate is F-15's; have_key has no callers
+    // today, so this is behaviour-identical for the password paths);
+    // (3) tolerant decompress; (4) plaintext hash vs ci.original_hash
+    // when one is stored (empty = legacy entry, nothing to check).
+    // Residual, stated honestly: the stored hashes live in metadata
+    // that is itself attacker-editable if the channel is compromised;
+    // this catches corruption and cross-file substitution against
+    // intact metadata. Channel-compromise integrity is F-15/F-16.
+    std::optional<std::vector<uint8_t>> decode_chunk_verified(
+        const FileMetadata& meta, const ChunkInfo& ci, const VaultOptions& opts,
+        std::span<const uint8_t> fallback_salt, std::vector<uint8_t> data)
+    {
+        if (hash_data(data) != ci.hash) {
+            spdlog::error("Cipher hash mismatch on chunk {}", ci.index);
+            return std::nullopt;
+        }
+        try {
+            if (meta.encrypted) {
+                if (opts.password.empty() && have_key) {
+                    data = decrypt_chunk(data, std::span<const uint8_t>(master_key));
+                } else {
+                    data = decrypt_chunk(data, opts.password, fallback_salt);
+                }
+            }
+            if (meta.compressed) {
+                data = decompress_data_tolerant(data, true);
+            }
+        } catch (const std::exception& e) {
+            spdlog::error("Chunk {} decode failed: {}", ci.index, e.what());
+            return std::nullopt;
+        }
+        if (!ci.original_hash.empty() && hash_data(data) != ci.original_hash) {
+            spdlog::error("Original hash mismatch on chunk {}", ci.index);
+            return std::nullopt;
+        }
+        return data;
+    }
+
     bool pull(const std::string& vault_path, const std::string& output_path,
               const VaultOptions& opts, ProgressCallback cb)
     {
@@ -625,41 +689,15 @@ public:
             f.read(reinterpret_cast<char*>(data.data()), fsize);
             f.close();
 
-            // Verify cipher hash
-            if (hash_data(data) != ci.hash) {
-                spdlog::error("Cipher hash mismatch on chunk {}", ci.index);
+            // Verify + decrypt + decompress + verify (F-12: the shared
+            // helper — same checks, same order, same failure handling
+            // as this block always had).
+            auto decoded = decode_chunk_verified(*meta, ci, opts, fallback_salt, std::move(data));
+            if (!decoded) {
                 std::filesystem::remove(temp_output);
                 return false;
             }
-
-            // Decrypt
-            if (meta->encrypted) {
-                try {
-                    data = decrypt_chunk(data, opts.password, fallback_salt);
-                } catch (const std::exception& e) {
-                    spdlog::error("Decryption failed on chunk {}: {}", ci.index, e.what());
-                    std::filesystem::remove(temp_output);
-                    return false;
-                }
-            }
-
-            // Decompress (tolerant: legacy mis-flagged raw chunks pass through)
-            if (meta->compressed) {
-                try {
-                    data = decompress_data_tolerant(data, true);
-                } catch (const std::exception& e) {
-                    spdlog::error("Decompression failed on chunk {}: {}", ci.index, e.what());
-                    std::filesystem::remove(temp_output);
-                    return false;
-                }
-            }
-
-            // Verify original hash
-            if (!ci.original_hash.empty() && hash_data(data) != ci.original_hash) {
-                spdlog::error("Original hash mismatch on chunk {}", ci.index);
-                std::filesystem::remove(temp_output);
-                return false;
-            }
+            data = std::move(*decoded);
 
             // Write chunk at offset in temporary file
             {
@@ -726,38 +764,14 @@ public:
             reinterpret_cast<const uint8_t*>(salt_str.data()), salt_str.size());
 
         for (auto& ci : meta->chunks) {
-            int64_t chunk_channel = (ci.channel_id != 0) ? ci.channel_id : channel_id_;
-            int64_t chunk_mid = (ci.message_id != 0) ? ci.message_id : meta->metadata_message_id;
-            if (!tg.download_file_by_message(chunk_channel, chunk_mid)) break;
-
-            auto msg = tg.get_message(chunk_channel, chunk_mid);
-            auto finfo = tg.get_file_info(msg.file_id);
-            if (!finfo || finfo->local_path.empty()) break;
-
-            std::ifstream f(finfo->local_path, std::ios::binary);
-            if (!f) break;
-
-            std::vector<uint8_t> file_data((std::istreambuf_iterator<char>(f)),
-                                            std::istreambuf_iterator<char>());
-
-            auto data = std::move(file_data);
-            if (meta->encrypted) {
-                try {
-                    data = decrypt_chunk(data, opts.password, fallback_salt);
-                } catch (const std::exception& e) {
-                    spdlog::error("Decryption failed for chunk {}: {}", ci.index, e.what());
-                    return false;
-                }
-            }
-
-            if (meta->compressed) {
-                try {
-                    data = decompress_data_tolerant(data, true);
-                } catch (const std::exception& e) {
-                    spdlog::error("Decompression failed for chunk {}: {}", ci.index, e.what());
-                    return false;
-                }
-            }
+            // Download miss: stop here, as before (partial output is
+            // inherent to streaming cat). Verification/decode failure:
+            // abort BEFORE this chunk's bytes are written (F-12).
+            auto cipher = fetch_chunk_ciphertext(*meta, ci);
+            if (!cipher) break;
+            auto decoded = decode_chunk_verified(*meta, ci, opts, fallback_salt, std::move(*cipher));
+            if (!decoded) return false;
+            auto& data = *decoded;
             std::cout.write(reinterpret_cast<const char*>(data.data()), data.size());
             if (!std::cout) {
                 spdlog::error("Write to stdout failed");
@@ -789,39 +803,9 @@ public:
             reinterpret_cast<const uint8_t*>(salt_str.data()), salt_str.size());
 
         auto& ci = meta->chunks[0];
-        int64_t chunk_channel = (ci.channel_id != 0) ? ci.channel_id : channel_id_;
-        int64_t chunk_mid = (ci.message_id != 0) ? ci.message_id : meta->metadata_message_id;
-        if (!tg.download_file_by_message(chunk_channel, chunk_mid)) return std::nullopt;
-
-        auto msg = tg.get_message(chunk_channel, chunk_mid);
-        auto finfo = tg.get_file_info(msg.file_id);
-        if (!finfo || finfo->local_path.empty()) return std::nullopt;
-
-        std::ifstream f(finfo->local_path, std::ios::binary);
-        if (!f) return std::nullopt;
-
-        std::vector<uint8_t> data((std::istreambuf_iterator<char>(f)),
-                                  std::istreambuf_iterator<char>());
-
-        if (meta->encrypted) {
-            try {
-                data = decrypt_chunk(data, opts.password, fallback_salt);
-            } catch (const std::exception& e) {
-                spdlog::error("Decryption failed for chunk 0: {}", e.what());
-                return std::nullopt;
-            }
-        }
-
-        if (meta->compressed) {
-            try {
-                data = decompress_data_tolerant(data, true);
-            } catch (const std::exception& e) {
-                spdlog::error("Decompression failed for chunk 0: {}", e.what());
-                return std::nullopt;
-            }
-        }
-
-        return data;
+        auto cipher = fetch_chunk_ciphertext(*meta, ci);
+        if (!cipher) return std::nullopt;
+        return decode_chunk_verified(*meta, ci, opts, fallback_salt, std::move(*cipher));
     }
 
     // ── Disaster Recovery (Rebuild index from channel messages) ──────
@@ -1308,38 +1292,16 @@ public:
             uint64_t chunk_start = ci.offset;
             if (chunk_start > end_byte) break;
 
-            int64_t chunk_channel = (ci.channel_id != 0) ? ci.channel_id : channel_id_;
-            int64_t chunk_mid = (ci.message_id != 0) ? ci.message_id : meta->metadata_message_id;
-            if (!tg.download_file_by_message(chunk_channel, chunk_mid)) continue;
-            auto msg = tg.get_message(chunk_channel, chunk_mid);
-            auto finfo = tg.get_file_info(msg.file_id);
-            if (!finfo || finfo->local_path.empty()) continue;
-
-            std::ifstream f(finfo->local_path, std::ios::binary);
-            if (!f) continue;
-            std::vector<uint8_t> cdata((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-
-            try {
-                if (meta->encrypted) {
-                    std::string pw = opts.password;
-                    if (pw.empty() && have_key) {
-                        cdata = decrypt_chunk(cdata, std::span<const uint8_t>(master_key));
-                    } else {
-                        cdata = decrypt_chunk(cdata, pw, fallback_salt);
-                    }
-                }
-                if (meta->compressed) {
-                    cdata = decompress_data_tolerant(cdata, true);
-                }
-            } catch (const std::exception& e) {
-                // Never let per-chunk crypto errors escape as uncaught
-                // exceptions (they aborted the HTTP stream thread via
-                // std::terminate). Log once and signal failure so the
-                // server returns HTTP 500 instead of core-dumping.
-                spdlog::error("Chunk {} decode failed (wrong password or corrupted data): {}",
-                              ci.index, e.what());
-                return std::nullopt;
-            }
+            // Download miss: skip this chunk, as before. Verification
+            // or decode failure: fail CLOSED for the whole range
+            // (F-12) — serving bytes from a substituted chunk is worse
+            // than the 500 this nullopt produces upstream; decode
+            // errors already took this path before F-12.
+            auto cipher = fetch_chunk_ciphertext(*meta, ci);
+            if (!cipher) continue;
+            auto decoded = decode_chunk_verified(*meta, ci, opts, fallback_salt, std::move(*cipher));
+            if (!decoded) return std::nullopt;
+            std::vector<uint8_t> cdata = std::move(*decoded);
 
             uint64_t pt_start = ci.offset;
             uint64_t pt_end = pt_start + cdata.size();
