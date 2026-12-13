@@ -251,12 +251,16 @@ def type_verified(t, s):
     before sending the rest; absence from the raw stream means the
     chunk never landed, so resending it cannot duplicate."""
     head = s[:6].encode()
-    for _ in range(6):
-        t.send(s[:6])
-        t.pump(0.4)
+    t.send(s[:6])
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
         if head in bytes(t.session.output):
             break
+        t.pump(0.25)
     else:
+        # No resend: a lagging echo would make a resend duplicate
+        # the head and corrupt the path. Fail loudly instead; the
+        # repeat count at the gate shows the rate.
         raise PtyFailure(f"input never echoed the typed head {s[:6]!r}")
     t.send(s[6:])
     t.pump(0.4)
@@ -356,6 +360,8 @@ def s06_trash_lifecycle(binary):
     t.send("2")
     t.pump(0.6)
     check(name in t.screen.text(), f"re-trashed file {name} not listed in Trash view")
+    t.click(name)  # ensure the row is the selected one before 'x'
+    t.pump(0.3)
     t.send("x")
     t.expect_screen("Permanently delete")
     t.click("Confirm")
