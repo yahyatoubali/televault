@@ -127,4 +127,39 @@ TEST(Retention, AliasesAreNotRead) {
     EXPECT_EQ(as_set(deleted), (std::set<std::string>{"old"}));
 }
 
+TEST(Retention, CliStylePolicyHonouredWithoutJsonRoundTrip) {
+    // Regression for the missed writer QA found post-F-14a:
+    // cmd_backup_prune builds its policy by default-constructing
+    // and assigning the three retention fields from the user's
+    // --keep-* arguments, with NO JSON round-trip in the path.
+    // A policy built that way must produce the requested
+    // retention through the selection — under the trap, the
+    // assigned values were ignored and the {7,4,6} defaults
+    // silently applied to a destructive operation.
+    std::vector<tv::SnapshotSummary> snaps;
+    for (int age = 0; age < 20; ++age) {
+        snaps.push_back({"s" + std::to_string(age),
+                         utc(2026, 6, 15, 12) - days{age}});
+    }
+    auto now = utc(2026, 6, 15, 12);
+
+    // The CLI's construction, with wide retention requested:
+    // keep_daily assigned post-construction, tiers zeroed.
+    tv::RetentionPolicy wide;
+    wide.keep_daily = 30;
+    wide.keep_weekly = 0;
+    wide.keep_monthly = 0;
+    EXPECT_TRUE(tv::select_snapshots_to_delete(snaps, wide, now).empty());
+
+    // And narrow: only the last two days survive.
+    tv::RetentionPolicy narrow;
+    narrow.keep_daily = 2;
+    narrow.keep_weekly = 0;
+    narrow.keep_monthly = 0;
+    auto deleted = tv::select_snapshots_to_delete(snaps, narrow, now);
+    EXPECT_EQ(deleted.size(), 18u);
+    EXPECT_EQ(as_set(deleted).count("s0"), 0u);
+    EXPECT_EQ(as_set(deleted).count("s1"), 0u);
+}
+
 } // namespace
