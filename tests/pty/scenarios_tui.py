@@ -546,7 +546,14 @@ def s11_invalid_path(binary):
     t.expect_screen("does not exist")
     check("Upload & Encrypt" in t.screen.text(), "modal closed on invalid path")
     t.send("\x1b")
-    t.pump(0.4)
+    # Verify the close before the next case (verify-then-act):
+    # the modal's close transition outlasts a fixed 0.4 s settle,
+    # and the next case's 'u' + typing then land in the still-open
+    # modal, appended to this case's path — the head check fails
+    # on the field's tail. The main view's items count is the
+    # close's observable signature.
+    t.expect_screen("[5/5 items]")
+    t.pump(0.2)
     # Metachar path: a single nonexistent path string; nothing may be created.
     marker = os.path.join(t.tmp, "pwned_marker")
     evil = f"{os.path.join(t.tmp, 'x')};touch {marker}"
@@ -554,7 +561,8 @@ def s11_invalid_path(binary):
     t.send("\r")
     t.expect_screen("does not exist")
     t.send("\x1b")
-    t.pump(0.4)
+    t.expect_screen("[5/5 items]")  # verified close, as above
+    t.pump(0.2)
     check(not os.path.exists(marker), f"metachar path executed something: {marker} exists")
     # Directory path — STRICT since F-25: the handler's is_regular_file
     # check rejects it with an error, the modal stays open, and no
