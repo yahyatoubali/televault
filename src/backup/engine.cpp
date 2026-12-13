@@ -1,6 +1,7 @@
 #include "engine.hpp"
 #include "../telegram/client.hpp"
 #include "../core/vault.hpp"
+#include "../models/retention.hpp"
 #include "../util/config.hpp"
 #include "../util/format.hpp"
 #include <nlohmann/json.hpp>
@@ -289,43 +290,30 @@ public:
 
     bool prune_snapshots(const RetentionPolicy& policy) {
         auto idx = load_index();
-        auto now = std::chrono::system_clock::now();
 
-        std::vector<std::pair<std::string, int64_t>> sorted;
+        // F-14a: the selection itself is the pure GFS function in
+        // models/retention.hpp (UTC buckets, keep_* fields only).
+        // This adapter only loads the summaries, deletes what the
+        // function selects, and reports partial failure honestly:
+        // a snapshot that fails to load is never selected, so a
+        // load failure fails toward keeping, not deleting.
+        std::vector<SnapshotSummary> summaries;
         for (auto& [id, msg_id] : idx.snapshots) {
-            sorted.emplace_back(id, msg_id);
-        }
-        std::ranges::sort(sorted, [](auto& a, auto& b) { return a.first < b.first; });
-
-        // Group by age
-        std::vector<Snapshot> all;
-        for (auto& [id, msg_id] : sorted) {
             auto snap = load_snapshot(msg_id);
-            if (snap) all.push_back(std::move(*snap));
+            if (snap) summaries.push_back({snap->id, snap->created_at});
         }
 
-        // Simple retention: keep last N of each category
-        // daily = last 7 days, weekly = last 4 weeks, monthly = last 3 months
-        auto cutoff_daily = now - std::chrono::hours(24 * policy.daily);
-        auto cutoff_weekly = now - std::chrono::hours(24 * 7 * policy.weekly);
-        auto cutoff_monthly = now - std::chrono::hours(24 * 30 * policy.monthly);
+        auto to_delete = select_snapshots_to_delete(
+            summaries, policy, std::chrono::system_clock::now());
 
-        std::set<std::string> keep;
-        for (auto& snap : all) {
-            if (snap.created_at > cutoff_daily || snap.created_at > cutoff_weekly) {
-                keep.insert(snap.id);
-            }
-            if (snap.created_at > cutoff_monthly) {
-                keep.insert(snap.id);
+        bool all_ok = true;
+        for (const auto& id : to_delete) {
+            if (!delete_snapshot_msg(id)) {
+                spdlog::error("Failed to delete snapshot during prune: {}", id);
+                all_ok = false;
             }
         }
-
-        for (auto& [id, msg_id] : sorted) {
-            if (!keep.contains(id)) {
-                delete_snapshot_msg(id);
-            }
-        }
-        return true;
+        return all_ok;
     }
 
     bool verify_snapshot(const std::string& snapshot_id, const std::string& password) {
