@@ -303,42 +303,4 @@ std::vector<uint8_t> decrypt_chunk(
     throw std::runtime_error("Decryption failed — authentication tag mismatch");
 }
 
-// ── File Helpers ──────────────────────────────────────────────────────
-
-void encrypt_file_simple(
-    const std::string& input_path,
-    const std::string& output_path,
-    std::string_view password
-) {
-    std::ifstream in(input_path, std::ios::binary);
-    if (!in) throw std::runtime_error("Cannot open input file: " + input_path);
-    std::vector<uint8_t> buffer((std::istreambuf_iterator<char>(in)),
-                                 std::istreambuf_iterator<char>());
-    in.close();
-
-    auto encrypted = encrypt_chunk(buffer, password);
-
-    std::ofstream out(output_path, std::ios::binary);
-    if (!out) throw std::runtime_error("Cannot open output file: " + output_path);
-    out.write(reinterpret_cast<const char*>(encrypted.data()), static_cast<std::streamsize>(encrypted.size()));
-}
-
-void decrypt_file_simple(
-    const std::string& input_path,
-    const std::string& output_path,
-    std::string_view password
-) {
-    std::ifstream in(input_path, std::ios::binary);
-    if (!in) throw std::runtime_error("Cannot open input file: " + input_path);
-    std::vector<uint8_t> buffer((std::istreambuf_iterator<char>(in)),
-                                 std::istreambuf_iterator<char>());
-    in.close();
-
-    auto decrypted = decrypt_chunk(buffer, password);
-
-    std::ofstream out(output_path, std::ios::binary);
-    if (!out) throw std::runtime_error("Cannot open output file: " + output_path);
-    out.write(reinterpret_cast<const char*>(decrypted.data()), static_cast<std::streamsize>(decrypted.size()));
-}
-
 } // namespace tv
