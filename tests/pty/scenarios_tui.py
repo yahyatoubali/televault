@@ -152,6 +152,31 @@ class Tui:
     def send(self, data):
         self.session.send(data)
 
+    def focus_has(self, label):
+        """True when the latest frame renders `label` reverse-video
+        (FTXUI's focused style). Reads only bytes arrived since the
+        previous pump, so a stale frame cannot false-positive."""
+        new = bytes(self.session.output[self._fed:])
+        idx = new.rfind(b"\x1b[7m")
+        while idx >= 0:
+            window = new[idx:idx + 120]
+            if label.encode() in window:
+                return True
+            idx = new.rfind(b"\x1b[7m", 0, idx)
+        return False
+
+    def tab_until_focus(self, label, max_tabs=10):
+        """Tab (with settle pumps) until `label` is the focused
+        component. Deterministic alternative to counting Tabs: the
+        modal focus order is an FTXUI detail the driver should
+        observe, not assume."""
+        for _ in range(max_tabs):
+            self.send("\t")
+            self.pump(0.45)
+            if self.focus_has(label):
+                return True
+        return False
+
     def click(self, needle):
         self.pump(0.3)
         pos = self.screen.find(needle)
@@ -195,15 +220,13 @@ def s01_name_column(binary):
 def s02_auth_buttons(binary):
     t = Tui(binary, demo=False)
     t.expect_screen("Connect Telegram account")
-    entered = False
-    for _ in range(8):
-        t.send("\t")
-        t.send("\r")
-        t.pump(0.6)
-        if "[5/5 items]" in t.screen.text():
-            entered = True
-            break
-    check(entered, f"Demo button never activated the auth modal:\n{t.screen.text()}")
+    # Tab to the Demo button WITHOUT pressing Enter on the way:
+    # Enter on Submit/QR would start a real login attempt (the
+    # phone field is prefilled), which is not what this scenario
+    # grades. Focus is observed via the reverse-video render.
+    check(t.tab_until_focus("Demo"), "Demo button never took focus in the auth modal")
+    t.send("\r")
+    t.expect_screen("[5/5 items]")
     t.quit()
 
 
@@ -212,9 +235,9 @@ def _open_upload_with_path(t, path):
     t.expect_screen("Upload & Encrypt")
     t.send(path)
     t.pump(0.3)
-    for _ in range(4):  # path -> pwd -> encrypt -> compress -> button row
-        t.send("\t")
-    t.pump(0.2)
+    check(path in t.screen.text(), f"path input did not take the typed path:\n{t.screen.text()}")
+    check(t.tab_until_focus("Start Upload"),
+          f"Start Upload never took focus:\n{t.screen.text()}")
 
 
 def s04_upload(binary):
@@ -225,6 +248,14 @@ def s04_upload(binary):
         f.write("first upload payload\n")
     _open_upload_with_path(t, p1)
     t.send("\r")
+    t.pump(0.8)
+    if "does not exist" in t.screen.text():
+        # The driver cross-checks its own filesystem view so a
+        # product-side path defect and a driver error are told
+        # apart in the failure text itself.
+        raise PtyFailure(
+            f"handler reported the path missing; driver os.path.exists({p1!r}) "
+            f"= {os.path.exists(p1)}")
     t.expect_screen("Upload complete")
     t.expect_screen("[6/6 items]")
     # Mouse route: SGR click on the rendered Start Upload button.
@@ -264,6 +295,8 @@ def s06_trash_lifecycle(binary):
     # Trash it (demo semantics: flagged, not erased; count stays [5/5]).
     t.send("x")
     t.expect_screen("Move to Trash")
+    check(t.tab_until_focus("Move to Trash"),
+          "delete confirm button never took focus")
     t.send("\r")
     t.expect_screen("to trash")
     t.expect_screen("[5/5 items]")
@@ -277,6 +310,8 @@ def s06_trash_lifecycle(binary):
     t.pump(0.4)
     t.send("x")
     t.expect_screen("Move to Trash")
+    check(t.tab_until_focus("Move to Trash"),
+          "delete confirm button never took focus (2nd trash)")
     t.send("\r")
     t.expect_screen("to trash")
     # ...then purge permanently from the Trash view (erase -> [4/4]).
@@ -284,6 +319,8 @@ def s06_trash_lifecycle(binary):
     t.pump(0.4)
     t.send("x")
     t.expect_screen("Permanently delete")
+    check(t.tab_until_focus("Permanently delete"),
+          "purge confirm button never took focus")
     t.send("\r")
     t.expect_screen("[4/4 items]")
     check(name not in t.screen.text(), f"purged file {name} still rendered")
@@ -293,7 +330,9 @@ def s06_trash_lifecycle(binary):
 def s08b_resize_during_transfer(binary):
     t = Tui(binary)
     t.expect_screen("[5/5 items]")
+    t.expect_screen("File Inspector:")
     name = t.selected_name()
+    check(name, "no selected file in the inspector")
     t.send("d")
     t.expect_screen("Download & Decrypt")
     t.send("\t\t")
