@@ -6,6 +6,7 @@ function(add_tv_test NAME)
     add_test(NAME ${NAME} COMMAND ${NAME})
 endfunction()
 
+add_tv_test(test_tempfile)
 add_tv_test(test_models)
 add_tv_test(test_retry)
 add_tv_test(test_crypto)

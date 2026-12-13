@@ -7,6 +7,7 @@ set(CORE_SOURCES
     util/format.cpp
     util/platform.cpp
     util/shutdown.cpp
+    util/tempfile.cpp
     crypto/aes256gcm.cpp
     crypto/kdf.cpp
     crypto/stream.cpp
@@ -32,6 +33,7 @@ set(CORE_HEADERS
     util/format.hpp
     util/platform.hpp
     util/shutdown.hpp
+    util/tempfile.hpp
     crypto/aes256gcm.hpp
     crypto/kdf.hpp
     crypto/stream.hpp

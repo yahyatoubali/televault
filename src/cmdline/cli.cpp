@@ -7,6 +7,7 @@
 #include "../core/vault.hpp"
 #include "../util/config.hpp"
 #include "../util/format.hpp"
+#include "../util/tempfile.hpp"
 #include "../preview/preview.hpp"
 #include "../backup/engine.hpp"
 #include "../watcher/watcher.hpp"
@@ -1004,12 +1005,18 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
             return;
         }
 
-        auto tmp = std::filesystem::temp_directory_path() /
-            std::format("tvt_prev_{}_{}", meta->id, std::rand());
-        {
-            std::ofstream f(tmp, std::ios::binary);
-            f.write(reinterpret_cast<const char*>(chunk0_data->data()), chunk0_data->size());
+        // F-7: safe temp (was a predictable default-seed rand name holding a
+        // decrypted chunk-0).
+        auto t = create_unique_temp(std::filesystem::temp_directory_path(),
+                                    std::format("tvt_prev_{}_", meta->id));
+        if (!t) {
+            print_error("Failed to create temp file for preview");
+            return;
         }
+        auto tmp = t->path;
+        t->stream.write(reinterpret_cast<const char*>(chunk0_data->data()),
+                        static_cast<std::streamsize>(chunk0_data->size()));
+        t->stream.close();
 
         PreviewEngine engine;
         auto res = engine.preview(tmp.string(), meta->name);

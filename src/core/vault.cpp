@@ -10,6 +10,7 @@
 #include "../crypto/kdf.hpp"
 #include "../models/config.hpp"
 #include "../util/format.hpp"
+#include "../util/tempfile.hpp"
 
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
@@ -322,12 +323,19 @@ public:
             ci.size = chunk_data.size();
             ci.hash = hash_data(chunk_data);
 
-            // Write chunk to temp file for TDLib upload
-            auto tmp = std::filesystem::temp_directory_path() /
-                std::format("tv_{}_{}_{}", meta.id, chunk_idx, std::rand());
+            // Write chunk to temp file for TDLib upload (F-7: safe temp —
+            // CSPRNG name, O_EXCL, 0600; was a predictable default-seed rand name)
+            std::filesystem::path tmp;
             {
-                std::ofstream f(tmp, std::ios::binary);
-                if (!f.write(reinterpret_cast<const char*>(chunk_data.data()), chunk_data.size())) {
+                auto t = create_unique_temp(std::filesystem::temp_directory_path(),
+                                            std::format("tv_{}_{}_", meta.id, chunk_idx));
+                if (!t) {
+                    spdlog::error("Failed to create temp chunk file");
+                    return false;
+                }
+                tmp = t->path;
+                if (!t->stream.write(reinterpret_cast<const char*>(chunk_data.data()),
+                                     static_cast<std::streamsize>(chunk_data.size()))) {
                     spdlog::error("Failed to write temp chunk file: {}", tmp.string());
                     std::filesystem::remove(tmp);
                     return false;
@@ -409,11 +417,17 @@ public:
                 manifest_data = encrypt_chunk(manifest_data, opts.password);
             }
 
-            auto manifest_tmp = std::filesystem::temp_directory_path() /
-                std::format("tv_manifest_{}_{}.zst", meta.id, std::rand());
+            std::filesystem::path manifest_tmp;
             {
-                std::ofstream mf(manifest_tmp, std::ios::binary);
-                if (!mf.write(reinterpret_cast<const char*>(manifest_data.data()), manifest_data.size())) {
+                auto t = create_unique_temp(std::filesystem::temp_directory_path(),
+                                            std::format("tv_manifest_{}_", meta.id), ".zst");
+                if (!t) {
+                    spdlog::error("Failed to create temp manifest file");
+                    return false;
+                }
+                manifest_tmp = t->path;
+                if (!t->stream.write(reinterpret_cast<const char*>(manifest_data.data()),
+                                     static_cast<std::streamsize>(manifest_data.size()))) {
                     spdlog::error("Failed to write temp manifest file: {}", manifest_tmp.string());
                     std::filesystem::remove(manifest_tmp);
                     return false;
@@ -506,7 +520,18 @@ public:
         }
 
         auto output = output_path.empty() ? vault_path : output_path;
-        auto temp_output = output + ".tvt_tmp." + std::to_string(std::rand());
+        // F-7: the pull temp is created safely (O_EXCL, 0600) in the
+        // destination directory; the flow below then follows the existing
+        // open-at-offset pattern on a file we created ourselves.
+        std::string temp_output;
+        {
+            auto t = create_unique_temp_sibling(output, ".tvt_tmp.");
+            if (!t) {
+                spdlog::error("Failed to create temp output file next to: {}", output);
+                return false;
+            }
+            temp_output = t->path.string();
+        }
 
         if (cb) cb({0, meta->size, "Downloading...", 0});
 
