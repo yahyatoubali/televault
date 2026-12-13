@@ -16,6 +16,7 @@
 #include "fake_transport.hpp"
 
 #include "backup/engine.hpp"
+#include "chunker/hash.hpp"
 #include "core/index.hpp"
 #include "core/vault.hpp"
 #include "models/file_metadata.hpp"
@@ -75,12 +76,13 @@ protected:
         idx.snapshots = {{"snap1", 301}};
         return nlohmann::json(idx).dump();
     }
-    static std::string dump_metadata(const std::string& id, const std::string& name) {
+    static std::string dump_metadata(const std::string& id, const std::string& name,
+                                     const std::string& hash = "") {
         FileMetadata m;
         m.id = id;
         m.name = name;
         m.size = 5;
-        m.hash = "hash-" + id;
+        m.hash = hash.empty() ? "hash-" + id : hash;
         return nlohmann::json(m).dump();
     }
     static std::string dump_snapshot() {
@@ -92,7 +94,17 @@ protected:
 
     void seed_fixture() {
         fake->seed_message(VAULT_MSG, dump_vault_index());
-        fake->seed_message(201, dump_metadata("fileA", "a.txt"));
+        // F-14b alignment: the incremental-create cases back up a
+        // local a.txt whose content is "hello". Under the
+        // hash-based unchanged rule, the seeded entry only counts
+        // as already-backed-up if its recorded hash is the real
+        // Blake3 of that content — a placeholder hash can no
+        // longer prove "unchanged" (that was the name-only era's
+        // assumption, and it is what F-14b removed).
+        const std::string hello = "hello";
+        fake->seed_message(201, dump_metadata("fileA", "a.txt",
+            tv::hash_data(std::span<const uint8_t>(
+                reinterpret_cast<const uint8_t*>(hello.data()), hello.size()))));
         fake->seed_message(202, dump_metadata("fileB", "b.txt"));
         fake->seed_message(SNAP_MSG, dump_snapshot_index());
         fake->seed_message(301, dump_snapshot());
