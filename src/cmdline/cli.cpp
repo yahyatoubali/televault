@@ -84,6 +84,20 @@ namespace {
         std::println("{}", msg);
     }
 
+    // F-11: every serve/share/stream start states plainly what is
+    // being exposed — decrypted vault content over plain HTTP, with
+    // no transport encryption — and says so louder when the bind is
+    // not loopback.
+    void warn_plaintext_serve(const std::string& host) {
+        print_error("WARNING: this serves DECRYPTED vault content over plain HTTP "
+                    "(no transport encryption). Anyone who can reach this address "
+                    "can read what is served.");
+        if (host != "127.0.0.1" && host != "::1" && host != "localhost") {
+            print_error("WARNING: bound to " + host +
+                        " — the server is EXPOSED TO THE NETWORK, not just this machine.");
+        }
+    }
+
     // ── Auth commands ───────────────────────────────────────────────
     int cmd_login(AppContext& ctx, bool use_qr) {
         SessionManager sm;
@@ -670,6 +684,8 @@ namespace {
                 return 1;
             }
         }
+
+        warn_plaintext_serve(s_opts.host);
 
         StreamServer server(*ctx.vault);
         std::println("\033[1;32m=== TeleVault Media Stream Server ===\033[0m");
@@ -1326,6 +1342,7 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         opts.port = port;
         opts.read_only = read_only;
         opts.password = resolve_password(password);
+        warn_plaintext_serve(host);
 
         print_info(std::format("Starting WebDAV server on http://{}:{} (read-only: {})...",
                                host, port, read_only ? "yes" : "no"));
@@ -1350,6 +1367,7 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         opts.host = host;
         opts.port = port;
         opts.password = resolve_password(password);
+        warn_plaintext_serve(host);
 
         print_info(std::format("Starting S3-compatible gateway on http://{}:{} ...", host, port));
         print_info("Access Key: televault | Secret Key: televaultadmin");
@@ -1417,6 +1435,8 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
                 return 1;
             }
         }
+
+        warn_plaintext_serve(host);
 
         ShareServer server(*ctx.vault);
         std::println("\033[36m╭──────────────────────────────────────────────────╮\033[0m");
@@ -1861,13 +1881,13 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     });
 
     struct S3Args {
-        std::string host{"0.0.0.0"};
+        std::string host{"127.0.0.1"};
         uint16_t port{9000};
         std::string password;
     };
     auto s3_args = std::make_shared<S3Args>();
     auto* s3 = app.add_subcommand("serve-s3", "Start S3-compatible storage gateway");
-    s3->add_option("-H,--host", s3_args->host, "Host address (default: 0.0.0.0)");
+    s3->add_option("-H,--host", s3_args->host, "Host address (default: 127.0.0.1)");
     s3->add_option("-p,--port", s3_args->port, "Port number (default: 9000)");
     s3->add_option("--password", s3_args->password, "Encryption/decryption password");
     s3->callback([&ctx, s3_args, &result_out]() {
@@ -1876,7 +1896,7 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
 
     struct ShareArgs {
         std::string path;
-        std::string host{"0.0.0.0"};
+        std::string host{"127.0.0.1"};
         uint16_t port{8080};
         std::string expires{"1h"};
         std::string pin;
@@ -1885,7 +1905,7 @@ void build_cli(CLI::App& app, AppContext& ctx, int& result_out) {
     auto share_args = std::make_shared<ShareArgs>();
     auto* share = app.add_subcommand("share", "Generate ephemeral direct share link");
     share->add_option("path", share_args->path, "File path in vault to share")->required();
-    share->add_option("-H,--host", share_args->host, "Host address (default: 0.0.0.0)");
+    share->add_option("-H,--host", share_args->host, "Host address (default: 127.0.0.1)");
     share->add_option("--port", share_args->port, "Port number (default: 8080)");
     share->add_option("--expires", share_args->expires, "Link expiration time (e.g. 1h, 30m, 24h, 0 for never)");
     share->add_option("--pin", share_args->pin, "Optional PIN code protection");

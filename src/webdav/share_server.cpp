@@ -7,6 +7,9 @@
 #include <openssl/rand.h>
 #include <thread>
 #include <atomic>
+#include <deque>
+#include <map>
+#include <mutex>
 #include <regex>
 #include <filesystem>
 #include <algorithm>
@@ -22,10 +25,63 @@ namespace tv {
 
 namespace {
 
-std::string generate_random_token(size_t len = 16) {
-    std::vector<unsigned char> buf(len / 2);
-    if (RAND_bytes(buf.data(), static_cast<int>(buf.size())) != 1) {
-        return "tvshare12345678";
+// F-11: constant-time equality for PIN comparison. Length is checked
+// first (a PIN's length is not the secret); the byte loop accumulates
+// XOR differences without early exit.
+bool secure_equal(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+    }
+    return diff == 0;
+}
+
+// Extract one cookie value from a Cookie header ("a=1; tv_pin=xyz").
+std::string get_cookie_value(std::string_view header, std::string_view name) {
+    size_t pos = 0;
+    while (pos < header.size()) {
+        auto end = header.find(';', pos);
+        if (end == std::string_view::npos) end = header.size();
+        auto pair = header.substr(pos, end - pos);
+        auto eq = pair.find('=');
+        if (eq != std::string_view::npos) {
+            auto key = pair.substr(0, eq);
+            size_t b = key.find_first_not_of(" \t");
+            size_t e = key.find_last_not_of(" \t");
+            if (b != std::string_view::npos && key.substr(b, e - b + 1) == name) {
+                return std::string(pair.substr(eq + 1));
+            }
+        }
+        pos = end + 1;
+    }
+    return "";
+}
+
+// Extract one field from an application/x-www-form-urlencoded body.
+std::string get_form_field(std::string_view body, std::string_view key) {
+    std::string needle = std::string(key) + "=";
+    size_t pos = 0;
+    while (pos < body.size()) {
+        auto end = body.find('&', pos);
+        if (end == std::string_view::npos) end = body.size();
+        auto pair = body.substr(pos, end - pos);
+        if (pair.starts_with(needle)) return std::string(pair.substr(needle.size()));
+        pos = end + 1;
+    }
+    return "";
+}
+
+} // namespace
+
+namespace detail {
+
+std::string generate_share_token(
+    size_t entropy_bytes,
+    const std::function<int(unsigned char*, int)>& rand_bytes) {
+    std::vector<unsigned char> buf(entropy_bytes);
+    if (rand_bytes(buf.data(), static_cast<int>(buf.size())) != 1) {
+        return "";  // F-11: never substitute a constant fallback token
     }
     std::ostringstream oss;
     for (auto b : buf) {
@@ -33,6 +89,10 @@ std::string generate_random_token(size_t len = 16) {
     }
     return oss.str();
 }
+
+} // namespace detail
+
+namespace {
 
 std::string guess_mime(const std::string& path) {
     auto ext = std::filesystem::path(path).extension().string();
@@ -71,19 +131,6 @@ std::string format_size_human(uint64_t bytes) {
     return ss.str();
 }
 
-std::string get_query_param(std::string_view target, std::string_view key) {
-    auto q_pos = target.find('?');
-    if (q_pos == std::string_view::npos) return "";
-    auto query = target.substr(q_pos + 1);
-    std::string needle = std::string(key) + "=";
-    auto pos = query.find(needle);
-    if (pos == std::string_view::npos) return "";
-    auto val = query.substr(pos + needle.size());
-    auto amp = val.find('&');
-    if (amp != std::string_view::npos) val = val.substr(0, amp);
-    return std::string(val);
-}
-
 } // namespace
 
 class ShareServer::Impl {
@@ -106,7 +153,18 @@ public:
     bool start(const ShareOptions& opts, bool blocking) {
         if (running_) return true;
         opts_ = opts;
-        token_ = opts_.token.empty() ? generate_random_token(16) : opts_.token;
+        if (opts_.token.empty()) {
+            // F-11: 32 bytes of CSPRNG entropy (64 hex chars). An RNG
+            // failure is fatal — the old code silently fell back to a
+            // constant token, which made the "capability" URL public.
+            token_ = detail::generate_share_token(32, ::RAND_bytes);
+            if (token_.empty()) {
+                spdlog::error("ShareServer: secure random generation failed; refusing to start");
+                return false;
+            }
+        } else {
+            token_ = opts_.token;
+        }
         start_time_ = std::chrono::steady_clock::now();
 
         try {
@@ -175,8 +233,15 @@ public:
         http::read(socket, buffer, req, ec);
         if (ec) return;
 
+        std::string remote_ip;
         try {
-            serve_connection(socket, req);
+            remote_ip = socket.remote_endpoint().address().to_string();
+        } catch (...) {
+            remote_ip = "unknown";
+        }
+
+        try {
+            serve_connection(socket, req, remote_ip);
         } catch (const std::exception& e) {
             // Never let request errors escape the detached thread as an
             // uncaught exception (std::terminate aborts the server).
@@ -206,7 +271,40 @@ public:
         }
     }
 
-    void serve_connection(tcp::socket& socket, const http::request<http::string_body>& req) {
+    // F-11 / Auditor R-5: at most 5 failed PIN attempts per source
+    // address within a minute; beyond that the address is refused
+    // (429) for at least 60 s. Failures are logged with source and
+    // count — never with the attempted PIN value.
+    struct PinThrottle {
+        std::mutex m;
+        std::map<std::string, std::deque<std::chrono::steady_clock::time_point>> failures;
+        std::map<std::string, std::chrono::steady_clock::time_point> locked_until;
+    };
+    PinThrottle throttle_;
+
+    bool pin_locked_out(const std::string& ip) {
+        std::lock_guard lock(throttle_.m);
+        auto it = throttle_.locked_until.find(ip);
+        return it != throttle_.locked_until.end() &&
+               std::chrono::steady_clock::now() < it->second;
+    }
+
+    void record_pin_failure(const std::string& ip) {
+        auto now = std::chrono::steady_clock::now();
+        std::lock_guard lock(throttle_.m);
+        auto& dq = throttle_.failures[ip];
+        while (!dq.empty() && now - dq.front() > std::chrono::seconds(60)) dq.pop_front();
+        dq.push_back(now);
+        spdlog::warn("ShareServer: failed PIN attempt from {} ({} in the last minute)",
+                     ip, dq.size());
+        if (dq.size() >= 5) {
+            throttle_.locked_until[ip] = now + std::chrono::seconds(60);
+            spdlog::warn("ShareServer: {} locked out for 60s after repeated PIN failures", ip);
+        }
+    }
+
+    void serve_connection(tcp::socket& socket, const http::request<http::string_body>& req,
+                          const std::string& remote_ip) {
         beast::error_code ec;
 
         if (opts_.expires_in.count() > 0) {
@@ -242,11 +340,63 @@ public:
         }
 
         if (!opts_.pin.empty()) {
-            std::string pin_param = get_query_param(target, "pin");
-            auto pin_hdr = req.find("X-Pin");
-            std::string header_pin = (pin_hdr != req.end()) ? std::string(pin_hdr->value()) : "";
+            if (pin_locked_out(remote_ip)) {
+                http::response<http::string_body> res{http::status::too_many_requests, req.version()};
+                res.set(http::field::content_type, "text/plain");
+                res.body() = "429 Too Many Requests: too many failed PIN attempts; try again later";
+                res.prepare_payload();
+                http::write(socket, res, ec);
+                return;
+            }
 
-            if (pin_param != opts_.pin && header_pin != opts_.pin) {
+            // F-11: the PIN is accepted via the X-Pin header, the
+            // tv_pin cookie (set by the form POST below), or the form
+            // POST itself — never via a ?pin= query parameter, which
+            // leaked it into browser history and server logs.
+            std::string presented;
+            bool has_presented = false;
+            auto pin_hdr = req.find("X-Pin");
+            if (pin_hdr != req.end()) {
+                presented = std::string(pin_hdr->value());
+                has_presented = true;
+            }
+            if (!has_presented) {
+                auto cookie_hdr = req.find(http::field::cookie);
+                if (cookie_hdr != req.end()) {
+                    auto v = get_cookie_value(std::string(cookie_hdr->value()), "tv_pin");
+                    if (!v.empty()) {
+                        presented = v;
+                        has_presented = true;
+                    }
+                }
+            }
+            const bool is_post = req.method() == http::verb::post;
+            if (!has_presented && is_post) {
+                auto v = get_form_field(req.body(), "pin");
+                if (!v.empty()) {
+                    presented = v;
+                    has_presented = true;
+                }
+            }
+
+            if (has_presented && secure_equal(presented, opts_.pin)) {
+                if (is_post) {
+                    // Browser flow: set the cookie and redirect to the
+                    // clean URL — the PIN never appears in an address
+                    // bar, history entry, or access log.
+                    http::response<http::string_body> res{http::status::found, req.version()};
+                    res.set(http::field::location,
+                            path_prefix + (subpath.empty() ? std::string("/") : subpath));
+                    res.set(http::field::set_cookie,
+                            "tv_pin=" + opts_.pin +
+                                "; HttpOnly; SameSite=Strict; Path=" + path_prefix + "/");
+                    res.prepare_payload();
+                    http::write(socket, res, ec);
+                    return;
+                }
+                // Header/cookie auth: fall through to the content.
+            } else {
+                if (has_presented) record_pin_failure(remote_ip);
                 http::response<http::string_body> res{http::status::ok, req.version()};
                 res.set(http::field::content_type, "text/html; charset=utf-8");
                 res.body() = R"(<!DOCTYPE html>
@@ -268,7 +418,7 @@ public:
 <div class="box">
   <h2>🔒 Protected Share</h2>
   <p>Please enter the security PIN to unlock this file.</p>
-  <form method="GET">
+  <form method="POST">
     <input type="password" name="pin" placeholder="••••" autofocus required autocomplete="off" />
     <button type="submit">Unlock & View</button>
   </form>
@@ -299,7 +449,10 @@ public:
         std::string mime = guess_mime(file_info->name);
         bool is_video = mime.starts_with("video/");
         bool is_audio = mime.starts_with("audio/");
-        std::string pin_suffix = opts_.pin.empty() ? "" : ("?pin=" + opts_.pin);
+        // F-11: generated links carry no PIN — the browser authenticates
+        // with the tv_pin cookie set by the form POST; API clients use
+        // the X-Pin header.
+        const std::string pin_suffix;
 
         std::string time_remaining_str = "No expiry";
         if (opts_.expires_in.count() > 0) {
