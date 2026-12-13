@@ -259,6 +259,7 @@ namespace {
             return 0;
         }
         print_info(std::format("User: @{} (ID: {})", username, user_id));
+        return 0;
     }
 
     void ensure_vault(AppContext& ctx) {
