@@ -7,6 +7,14 @@ function(add_tv_test NAME)
 endfunction()
 
 add_tv_test(test_models)
+
+# F-1: the fetched TDLib must carry the KTLS patch (script test against
+# the populated FetchContent source; only meaningful for fetched builds).
+if(TV_BUILD_TDLIB AND tdlib_SOURCE_DIR)
+    add_test(NAME ktls_patch_presence
+        COMMAND ${CMAKE_COMMAND} -DTD_SOURCE_DIR=${tdlib_SOURCE_DIR}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_ktls_patch.cmake)
+endif()
 add_tv_test(test_retry)
 add_tv_test(test_crypto)
 add_tv_test(test_compression)
