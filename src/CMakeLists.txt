@@ -124,6 +124,7 @@ if(TV_BUILD_TDLIB)
         core/index.hpp
         core/app_context.hpp
         backup/engine.hpp
+        backup/incremental.hpp
         backup/snapshot.hpp
         watcher/watcher.hpp
         webdav/stream_server.hpp

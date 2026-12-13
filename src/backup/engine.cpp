@@ -1,6 +1,8 @@
 #include "engine.hpp"
+#include "incremental.hpp"
 #include "../telegram/client.hpp"
 #include "../core/vault.hpp"
+#include "../chunker/hash.hpp"
 #include "../models/retention.hpp"
 #include "../util/config.hpp"
 #include "../util/format.hpp"
@@ -9,6 +11,7 @@
 #include <filesystem>
 #include <chrono>
 #include <set>
+#include <unordered_map>
 
 namespace tv {
 
@@ -141,6 +144,15 @@ public:
             }
         }
 
+        // F-14b: for an incremental snapshot, list the vault ONCE
+        // and key it by name. The pre-fix code called list_files()
+        // inside the per-file loop (an O(files x sync-queries)
+        // blow-up) and treated a name match alone as "unchanged".
+        std::unordered_map<std::string, FileEntry> by_name;
+        if (incremental) {
+            for (auto& f : vault.list_files()) by_name.emplace(f.name, f);
+        }
+
         size_t processed = 0;
 
         for (auto& base_path : paths) {
@@ -153,23 +165,36 @@ public:
                 }
 
                 std::string fname = std::filesystem::path(file_path).filename().string();
-                FileEntry existing;
-                // Check if file already in vault for incremental
+
+                // F-14b: "unchanged" needs evidence — same size AND
+                // same Blake3 hash as the vault entry. The local
+                // file is hashed only when the sizes already match
+                // (a size mismatch is changed by definition). Name
+                // collisions: the map holds one vault entry per
+                // basename, so a second local file with the same
+                // basename but different content hash-compares
+                // against that entry, mismatches, and uploads; the
+                // snapshot still records each file under its own
+                // relative path, so restore stays correct. That is
+                // the known limit of name-keyed vault storage.
+                const FileEntry* existing = nullptr;
                 if (incremental) {
-                    auto files = vault.list_files();
-                    for (auto& f : files) {
-                        if (f.name == fname) {
-                            existing = f;
-                            break;
-                        }
-                    }
+                    auto it = by_name.find(fname);
+                    if (it != by_name.end()) existing = &it->second;
+                }
+                const uint64_t local_size = std::filesystem::file_size(file_path);
+                std::string local_hash;
+                bool unchanged = false;
+                if (existing && existing->size == local_size) {
+                    local_hash = hash_file(file_path);
+                    unchanged = snapshot_file_unchanged(*existing, local_size, local_hash);
                 }
 
-                if (!existing.name.empty() && incremental) {
-                    // File already backed up — just reference it
+                if (unchanged) {
+                    // Proven unchanged — reference the vault entry.
                     spdlog::debug("Skipping unchanged file: {}", file_path);
                 } else {
-                    // Upload new version
+                    // New or changed: upload this version.
                     VaultOptions opts;
                     opts.password = password;
                     if (!vault.push(file_path, opts)) {
@@ -181,15 +206,27 @@ public:
                 SnapshotFile sf;
                 sf.name = fname;
                 sf.path = rel_path;
-                sf.size = std::filesystem::file_size(file_path);
-                sf.incremental = incremental && !existing.name.empty();
-                if (existing.name.empty()) {
+                sf.size = local_size;
+                sf.hash = local_hash;
+                // The incremental flag marks a true reference: an
+                // entry this snapshot did not upload.
+                sf.incremental = incremental && unchanged;
+                try {
+                    auto ftime = std::filesystem::last_write_time(file_path);
+                    sf.modified_at = std::chrono::system_clock::time_point(
+                        ftime - std::filesystem::file_time_type::clock::now() +
+                        std::chrono::system_clock::now());
+                } catch (...) {
+                    // Leave the default timestamp on error.
+                }
+                if (unchanged) {
+                    sf.file_id = existing->id;
+                } else {
                     auto info = vault.get_file_info(fname);
                     if (info) {
                         sf.file_id = info->id;
+                        if (sf.hash.empty()) sf.hash = info->hash;
                     }
-                } else {
-                    sf.file_id = existing.id;
                 }
                 snap.files.push_back(std::move(sf));
                 ++processed;
@@ -324,12 +361,15 @@ public:
         auto snap = load_snapshot(it->second);
         if (!snap) return false;
 
+        // F-14b: verify EVERY file. The pre-fix code skipped
+        // sf.incremental entries entirely — but an incremental
+        // reference points at a real vault file, and it is
+        // exactly what needs verifying; a wrongly-skipped file
+        // must not be invisible to verify.
         for (auto& sf : snap->files) {
-            if (!sf.incremental) {
-                if (!vault.verify_file(sf.name)) {
-                    spdlog::error("Verification failed: {}", sf.name);
-                    return false;
-                }
+            if (!vault.verify_file(sf.name)) {
+                spdlog::error("Verification failed: {}", sf.name);
+                return false;
             }
         }
         return true;
