@@ -258,7 +258,7 @@ Press `Ctrl+C` at any time to shut down the watcher cleanly with zero orphan loc
 Original Plaintext File
      │
      ▼
-Multi-Threaded Chunker (100 MB default; 32 MB low-resource)
+Multi-Threaded Chunker (chunk size from config: 256 MB default; 32 MB low-resource)
      │
      ▼
 Blake3 Plaintext Integrity Hash (original_hash)

@@ -108,9 +108,12 @@ public:
         if (cb) cb({0, file_size, "Hashing file...", 0});
         auto file_hash = hash_file(local_path);
 
-        auto chunk_size = low_resource_
-            ? static_cast<uint64_t>(32) * 1024 * 1024
-            : static_cast<uint64_t>(256) * 1024 * 1024;
+        // F-8: chunk size resolves from Config through the single
+        // resolution point (was a hardcoded 32/256 MB pair that no
+        // config value could reach). The low_resource_ member still
+        // drives its other behaviours; unifying the flag itself with
+        // cfg.low_resource.enabled is a flagged follow-up, not this PR.
+        auto chunk_size = effective_chunk_size(ConfigManager::instance().get());
 
         if (!opts.channel_ids.empty()) {
             shard_channel_ids_ = opts.channel_ids;
