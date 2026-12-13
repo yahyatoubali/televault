@@ -2,6 +2,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 #include "schedule/schedule.hpp"
 #include "schedule/systemd.hpp"
@@ -108,4 +111,56 @@ TEST(ScheduleTest, SystemdUnits) {
     // Names are sanitized for unit file safety.
     EXPECT_NE(generate_timer_unit("a/b", "daily").find("televault-sched-a_b.service"),
               std::string::npos);
+}
+
+TEST(ScheduleTest, JsonHasNoPasswordAfterCreate) {
+    make_sandbox();
+    ScheduleManager mgr;
+    ScheduleEntry e;
+    e.name = "f9_nopw";
+    e.path = "/tmp/some_docs";
+    e.interval = Interval::Daily;
+    e.password = "s3cret-f9";
+    ASSERT_TRUE(mgr.create(e));
+
+    auto base = fs::path(std::getenv("XDG_CONFIG_HOME")) / "televault" / "schedules";
+    std::ifstream jf(base / "f9_nopw.json");
+    std::string json_body((std::istreambuf_iterator<char>(jf)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(json_body.find("s3cret-f9"), std::string::npos)
+        << "password leaked into the schedule .json: " << json_body;
+    std::ifstream ef(base / "f9_nopw.env");
+    std::string env_body((std::istreambuf_iterator<char>(ef)), std::istreambuf_iterator<char>());
+    EXPECT_NE(env_body.find("s3cret-f9"), std::string::npos);
+#ifndef _WIN32
+    struct stat st {};
+    ASSERT_EQ(::stat((base / "f9_nopw.env").c_str(), &st), 0);
+    EXPECT_EQ(st.st_mode & 0777, 0600);
+#endif
+}
+
+TEST(ScheduleTest, LegacyJsonMigratesOnLoad) {
+    make_sandbox();
+    auto base = fs::path(std::getenv("XDG_CONFIG_HOME")) / "televault" / "schedules";
+    fs::create_directories(base);
+    // A pre-F-9 schedule file: the password lives in the .json.
+    {
+        std::ofstream f(base / "f9_legacy.json");
+        f << "{\n  \"name\": \"f9_legacy\",\n  \"path\": \"/tmp/some_docs\",\n"
+             "  \"interval\": \"daily\",\n  \"password\": \"legacy_pw\",\n"
+             "  \"incremental\": true,\n  \"last_run\": 0.0,\n"
+             "  \"exclude_patterns\": []\n}";
+    }
+    ASSERT_FALSE(fs::exists(base / "f9_legacy.env"));
+
+    ScheduleManager mgr;
+    ScheduleEntry loaded;
+    ASSERT_TRUE(mgr.load("f9_legacy", loaded));
+    EXPECT_EQ(loaded.password, "legacy_pw") << "password lost in migration";
+
+    // Migrated: the .env now holds it, the .json is scrubbed.
+    ASSERT_TRUE(fs::exists(base / "f9_legacy.env"));
+    std::ifstream jf(base / "f9_legacy.json");
+    std::string json_body((std::istreambuf_iterator<char>(jf)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(json_body.find("legacy_pw"), std::string::npos)
+        << "legacy password still in the .json after load: " << json_body;
 }

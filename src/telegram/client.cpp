@@ -1141,7 +1141,9 @@ private:
             case tda::authorizationStateWaitOtherDeviceConfirmation::ID: {
                 auto& wait_other = static_cast<tda::authorizationStateWaitOtherDeviceConfirmation&>(*state);
                 std::string link = wait_other.link_;
-                spdlog::info("Confirm login on another device or scan QR code: {}", link);
+                // F-9 (audit S10): the link itself is a live credential
+                // while pending — never write it to the log.
+                spdlog::info("Confirm login on another device or scan the QR code (pending; link withheld from log)");
                 // Native in-terminal QR rendering (no external `qrencode`
                 // dependency); always falls back to the raw link.
                 print_login_qr(link);

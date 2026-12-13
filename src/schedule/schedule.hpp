@@ -46,11 +46,15 @@ struct ScheduleEntry {
 };
 
 inline void to_json(nlohmann::json& j, const ScheduleEntry& e) {
+    // F-9: the password is NOT serialised into the .json — its only
+    // on-disk home is the 0600 .env companion (written by create()).
+    // from_json below still reads a legacy "password" field so old
+    // files load; load() then migrates it into the .env and scrubs
+    // the .json (scrub-on-load).
     j = nlohmann::json{
         {"name", e.name},
         {"path", e.path},
         {"interval", interval_to_string(e.interval)},
-        {"password", e.password},
         {"incremental", e.incremental},
         {"last_run", std::chrono::duration<double>(e.last_run.time_since_epoch()).count()},
         {"exclude_patterns", e.exclude_patterns},

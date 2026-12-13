@@ -7,6 +7,17 @@ function(add_tv_test NAME)
 endfunction()
 
 add_tv_test(test_models)
+
+# F-9: helper binary + PTY/pipe scenarios for read_secret_line.
+add_executable(test_secret_prompt test_secret_prompt.cpp)
+target_include_directories(test_secret_prompt PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_secret_prompt PRIVATE tv_core pthread)
+add_test(NAME secret_line_not_echoed
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/pty/test_secret_prompt.py pty_echo
+            $<TARGET_FILE:test_secret_prompt>)
+add_test(NAME secret_line_pipe_fallback
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/pty/test_secret_prompt.py pipe
+            $<TARGET_FILE:test_secret_prompt>)
 add_tv_test(test_retry)
 add_tv_test(test_crypto)
 add_tv_test(test_compression)

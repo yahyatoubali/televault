@@ -88,19 +88,61 @@ bool ScheduleManager::create(const ScheduleEntry& entry) {
     return true;
 }
 
-bool ScheduleManager::load(const std::string& name, ScheduleEntry& out) const {
-    fs::path p = fs::path(schedules_dir()) / (name + ".json");
-    std::ifstream f(p);
+namespace {
+
+// F-9: parse one schedule .json, then reconcile its password storage:
+//   * the in-memory entry's password comes from the 0600 .env companion
+//     (the only on-disk home since F-9);
+//   * a LEGACY .json that still carries a "password" field is migrated
+//     on load: the password is written to the .env (if none exists) and
+//     the .json is rewritten without it (scrub-on-load).
+// Returns false when the file cannot be parsed.
+bool load_entry_file(const fs::path& json_path, ScheduleEntry& out) {
+    std::ifstream f(json_path);
     if (!f) return false;
+    nlohmann::json j;
     try {
-        nlohmann::json j;
         f >> j;
         out = j.get<ScheduleEntry>();
-        return !out.name.empty();
-    } catch (const std::exception& e) {
-        spdlog::error("Cannot parse schedule '{}': {}", name, e.what());
+    } catch (...) {
         return false;
     }
+    if (out.name.empty()) return false;
+
+    const fs::path env_path = json_path.parent_path() / (json_path.stem().string() + ".env");
+    const bool legacy_in_json = j.contains("password") && !out.password.empty();
+    std::error_code ec;
+    if (legacy_in_json) {
+        if (!fs::exists(env_path, ec)) {
+            write_file_private(env_path, "TELEVAULT_PASSWORD=" + out.password + "\n");
+        }
+        // Scrub: rewrite the .json from the entry — to_json no longer
+        // emits the password field.
+        nlohmann::json scrubbed = out;
+        write_file_private(json_path, scrubbed.dump(2));
+    } else if (out.password.empty() && fs::exists(env_path, ec)) {
+        std::ifstream ef(env_path);
+        std::string line;
+        const std::string prefix = "TELEVAULT_PASSWORD=";
+        while (std::getline(ef, line)) {
+            if (line.rfind(prefix, 0) == 0) {
+                out.password = line.substr(prefix.size());
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+bool ScheduleManager::load(const std::string& name, ScheduleEntry& out) const {
+    fs::path p = fs::path(schedules_dir()) / (name + ".json");
+    if (!load_entry_file(p, out)) {
+        if (fs::exists(p)) spdlog::error("Cannot parse schedule '{}'", name);
+        return false;
+    }
+    return true;
 }
 
 std::vector<ScheduleEntry> ScheduleManager::list() const {
@@ -111,14 +153,10 @@ std::vector<ScheduleEntry> ScheduleManager::list() const {
         if (ec) break;
         if (!de.is_regular_file()) continue;
         if (de.path().extension() != ".json") continue;
-        std::ifstream f(de.path());
-        if (!f) continue;
-        try {
-            nlohmann::json j;
-            f >> j;
-            ScheduleEntry e = j.get<ScheduleEntry>();
-            if (!e.name.empty()) out.push_back(std::move(e));
-        } catch (...) {
+        ScheduleEntry e;
+        if (load_entry_file(de.path(), e)) {
+            out.push_back(std::move(e));
+        } else {
             spdlog::warn("Skipping unreadable schedule file {}", de.path().string());
         }
     }

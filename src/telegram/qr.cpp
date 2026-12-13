@@ -2,8 +2,28 @@
 #include <qrcodegen.hpp>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 
 namespace tv {
+
+namespace {
+
+// F-9 (audit S10): the tg:// login link is a live credential while it
+// is pending — it must not sit in scrollback or captured stdout. The
+// link text is masked by default; a detached thread reveals it only
+// when the user presses Enter. (Non-blocking by design: the auth loop
+// that called print_login_qr must keep processing updates, so the
+// reveal can never wait on this thread.)
+void reveal_link_on_enter(const std::string& link) {
+    std::thread([link] {
+        std::string line;
+        std::getline(std::cin, line);
+        std::cout << "\nLogin link: " << link << "\n" << std::flush;
+    }).detach();
+    std::cout << "Link (if the code won't scan): press Enter to reveal it here.\n";
+}
+
+} // namespace
 
 using qrcodegen::QrCode;
 
@@ -37,12 +57,13 @@ void print_login_qr(const std::string& link) noexcept {
                      "\x1b[1;36m│\x1b[0m\n"
                      "\x1b[1;36m└─────────────────────────────────────────────────────────────┘\x1b[0m\n\n";
         std::cout << render_qr_ansi(link) << '\n';
-        std::cout << "Link (if the code won't scan): " << link << "\n\n";
-        std::cout << "Waiting for confirmation from your Telegram device...\n" << std::flush;
+        reveal_link_on_enter(link);
+        std::cout << "\nWaiting for confirmation from your Telegram device...\n" << std::flush;
     } catch (const std::exception& e) {
         std::cout << "\nCould not render QR code (" << e.what() << ").\n"
-                     "Open this link on a device with Telegram instead:\n"
-                  << link << "\nWaiting for confirmation...\n" << std::flush;
+                     "Open the login link on a device with Telegram instead:\n";
+        reveal_link_on_enter(link);
+        std::cout << "Waiting for confirmation...\n" << std::flush;
     }
 }
 
