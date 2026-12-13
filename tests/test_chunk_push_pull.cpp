@@ -95,6 +95,9 @@ TEST(ChunkPushPull, DefaultBoundaryIs256MBPlusOne) {
     VaultOptions opts;
     opts.encrypted = false;
     opts.compressed = false;
+    opts.fastcdc = false;  // the fixed-size path is the one whose
+    // boundary this proves; FastCDC (the default) content-defines
+    // its own boundaries above 4 MB (gate run: 9 CDC chunks).
     ASSERT_TRUE(fx.vault->push(src.string(), opts));
     auto info = fx.vault->get_file_info("big.bin");
     ASSERT_TRUE(info.has_value());
