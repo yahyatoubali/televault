@@ -9,6 +9,7 @@ endfunction()
 add_tv_test(test_tempfile)
 add_tv_test(test_chunk_config)
 add_tv_test(test_models)
+add_tv_test(test_retention)
 
 # F-8 behavioural suite: needs F-13(a)'s FakeTransport + seam, so it
 # registers only where both branches are present.

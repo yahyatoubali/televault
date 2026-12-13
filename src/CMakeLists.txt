@@ -54,6 +54,7 @@ set(CORE_HEADERS
     models/file_metadata.hpp
     models/vault_index.hpp
     models/snapshot.hpp
+    models/retention.hpp
     models/config.hpp
     models/transfer_progress.hpp
 )
