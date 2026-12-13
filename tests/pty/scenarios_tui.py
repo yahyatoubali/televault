@@ -304,6 +304,84 @@ def s04_upload(binary):
     t.quit()
 
 
+def type_verified_new_output(t, s):
+    """type_verified, but the echo check searches only output
+    produced AFTER typing started. QA's discrimination found the
+    whole-accumulated-output check is satisfied by a previous
+    modal session's leftover frames, which masked the F-28 locus
+    during item 3; this variant is the F-28 regression's typing
+    discipline. (QA's fix to the shared helper lands alongside;
+    this scenario does not wait for it.)"""
+    mark = len(t.session.output)
+    head = s[:6].encode()
+    t.send(s[:6])
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        if head in bytes(t.session.output[mark:]):
+            break
+        t.pump(0.25)
+    else:
+        raise PtyFailure(f"input never echoed the typed head {s[:6]!r} in new output")
+    t.send(s[6:])
+    t.pump(0.4)
+
+
+def _open_upload_with_path_new_output(t, path):
+    t.send("u")
+    t.expect_screen("Upload & Encrypt")
+    t.pump(0.6)
+    type_verified_new_output(t, path)
+    for _ in range(4):
+        t.send("\t")
+    t.pump(0.3)
+
+
+def s04b_upload_reopen(binary):
+    # F-28 direct regression: on the second opening of the Upload
+    # modal in a session, the path input never received keystrokes
+    # (modal-reopen focus defect; QA discrimination pack). Both
+    # uploads here use the KEYBOARD route — the mouse route masks
+    # the defect, because clicking sets focus directly.
+    t = Tui(binary)
+    t.expect_screen("[5/5 items]")
+    p1 = os.path.join(t.workdir, "reopen_one.txt")
+    with open(p1, "w") as f:
+        f.write("first upload payload\n")
+    _open_upload_with_path_new_output(t, p1)
+    t.send("\r")
+    t.expect_screen("[6/6 items]", timeout=20)
+    # Second open: the regression point. Typing is verified
+    # against new output only, so upload 1's frames cannot
+    # satisfy the check.
+    p2 = os.path.join(t.workdir, "reopen_two.txt")
+    with open(p2, "w") as f:
+        f.write("second upload payload\n")
+    _open_upload_with_path_new_output(t, p2)
+    t.send("\r")
+    t.expect_screen("[7/7 items]", timeout=20)
+    # Download modal, second open: the destination input must
+    # accept typing too (same construction, same fix).
+    t.expect_screen("File Inspector:")
+    t.send("d")
+    t.expect_screen("Download & Decrypt")
+    t.send("\x1b")  # Esc closes (top-level modal handling)
+    t.pump(0.4)
+    t.send("d")
+    t.expect_screen("Download & Decrypt")
+    t.pump(0.6)
+    mark = len(t.session.output)
+    t.send("zzmark")
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        if b"zzmark" in bytes(t.session.output[mark:]):
+            break
+        t.pump(0.25)
+    else:
+        raise PtyFailure("download destination input did not echo typing on its second open")
+    t.send("\x1b")
+    t.quit()
+
+
 def s05_download(binary):
     t = Tui(binary)
     t.expect_screen("[5/5 items]")
@@ -453,6 +531,7 @@ SCENARIOS = {
     "s01_name_column": s01_name_column,
     "s02_auth_buttons": s02_auth_buttons,
     "s04_upload": s04_upload,
+    "s04b_upload_reopen": s04b_upload_reopen,
     "s05_download": s05_download,
     "s06_trash_lifecycle": s06_trash_lifecycle,
     "s08b_resize_during_transfer": s08b_resize_during_transfer,
