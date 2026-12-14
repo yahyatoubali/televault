@@ -1,0 +1,23 @@
+--- a/tdnet/td/net/SslStream.cpp
++++ b/tdnet/td/net/SslStream.cpp
+@@ -98,8 +98,19 @@
+     case BIO_CTRL_PUSH:
+     case BIO_CTRL_POP:
+       return 0;
++#if defined(BIO_CTRL_GET_KTLS_SEND) && defined(BIO_CTRL_GET_KTLS_RECV)
++    case BIO_CTRL_GET_KTLS_SEND:
++    case BIO_CTRL_GET_KTLS_RECV:
++      // OpenSSL 3 probes the BIO for kernel TLS offload on the first
++      // SSL_read. TDLib does not support KTLS; 0 ("not supported") is
++      // the correct reply. (TeleVault F-1: this probe previously hit
++      // the fatal-logging default and aborted login with SIGABRT.)
++      return 0;
++#endif
+     default:
+-      LOG(FATAL) << b << " " << cmd << " " << num << " " << ptr;
++      // Unknown BIO commands are probes, not errors: answer "not
++      // supported" instead of aborting the process.
++      return 0;
+   }
+   return 1;
+ }
