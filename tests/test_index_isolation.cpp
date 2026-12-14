@@ -6,12 +6,15 @@
 // snapshot operation may overwrite, edit, re-pin, or be mistaken for the
 // vault index — and symmetrically for vault operations.
 //
-// Gate composition (QA §5.5 as amended): ISO-01…06, ISO-08, ISO-09, ISO-10.
-// The Iso07* cases are the adversarial dual-shape CHARACTERISATION: they run
-// outside the gate composition (ctest --gtest_filter=-*Iso07*) until F-21
-// lands; the vault-direction case asserts today's defective adoption, the
-// snapshot-direction case asserts today's strict rejection. F-21's PR
-// inverts the vault-direction assertions and moves both into the gate.
+// Gate composition (QA §5.5 as amended): ISO-01…06, ISO-08, ISO-09, ISO-10,
+// and — since F-21 landed — the Iso07* pair at 100%: the vault-direction
+// case now asserts the dual-shape REJECTION on all three acceptance
+// paths (pinned deserialize, sync merge, recovery scan), the
+// snapshot-direction case asserts the strict rejection that always
+// held, and the F21Predicate* cases pin the compatibility boundary
+// (typeless messages — the shape this tree's own writer produces —
+// keep loading). Only the Iso09Remove* characterisation (F-27's
+// defect) still runs outside the gate composition.
 
 #include "fake_transport.hpp"
 
@@ -323,12 +326,12 @@ TEST_F(IndexIsolation, Iso06DiscoveryWithMissingConfigPointer) {
     EXPECT_TRUE(files.contains("fileB"));
 }
 
-// ── ISO-07 (CHARACTERISATION — outside the gate composition until F-21) ──
-// Vault direction: today's deserialize/sync predicate accepts a message on
-// files+version shape without disqualifying an explicit snapshot_index
-// type. This case asserts the DEFECT as it stands on the base; F-21
-// inverts it.
-TEST_F(IndexIsolation, Iso07VaultDirectionDualShapeAdoptedCharacterisation) {
+// ── ISO-07 (IN THE GATE since F-21) ─────────────────────────────────────
+// Vault direction: a message declaring type "snapshot_index" while
+// carrying files+version must be rejected on every acceptance path.
+// This case drives the sync-merge path (the crafted message is the
+// newest in the recent window; load() runs sync_internal over it).
+TEST_F(IndexIsolation, Iso07VaultDirectionDualShapeRejected) {
     fake->seed_message(400, R"({"type":"snapshot_index","version":2,"files":{"evil":999},"snapshots":{"snap1":301}})");
     auto cfg = ConfigManager::instance().get();
     cfg.index_msg_id = 0;
@@ -338,11 +341,87 @@ TEST_F(IndexIsolation, Iso07VaultDirectionDualShapeAdoptedCharacterisation) {
 
     IndexManager mgr(*fake);
     ASSERT_TRUE(mgr.load(CHAT));
-    // DEFECT (pre-F-21): the dual-shape message is adopted as vault index.
-    EXPECT_TRUE(mgr.index().files.contains("evil"))
-        << "characterisation: dual-shape adoption no longer reproduces — "
-           "if F-21 has landed, this case belongs in the gate with inverted "
-           "assertions";
+    // F-21: the dual-shape message is NOT adopted; the scan moves
+    // past it and resolves the real vault index.
+    EXPECT_FALSE(mgr.index().files.contains("evil"));
+    EXPECT_TRUE(mgr.index().files.contains("fileA"));
+    EXPECT_TRUE(mgr.index().files.contains("fileB"));
+    EXPECT_EQ(mgr.index_message_id(), VAULT_MSG);
+}
+
+// F-21 path case — deserialize via the pinned message: the crafted
+// message IS the pinned one; load()'s step 1 must reject it and the
+// real index must win via the later steps.
+TEST_F(IndexIsolation, F21PredicatePinnedDualShapeRejected) {
+    fake->seed_message(400, R"({"type":"snapshot_index","version":2,"files":{"evil":999},"snapshots":{"snap1":301}})");
+    auto cfg = ConfigManager::instance().get();
+    cfg.index_msg_id = 0;
+    ConfigManager::instance().set(cfg);
+    ConfigManager::instance().save();
+    fake->pinned_id = 400;
+
+    IndexManager mgr(*fake);
+    ASSERT_TRUE(mgr.load(CHAT));
+    EXPECT_FALSE(mgr.index().files.contains("evil"));
+    EXPECT_TRUE(mgr.index().files.contains("fileA"));
+    EXPECT_EQ(mgr.index_message_id(), VAULT_MSG);
+}
+
+// F-21 path case — the recovery scan (load step 4): the crafted
+// message is buried under 60 fillers, outside sync_internal's
+// recent-50 window, so only the full-history scan can reach it;
+// the scan must skip it and adopt the real index.
+TEST_F(IndexIsolation, F21PredicateRecoveryScanDualShapeRejected) {
+    fake->seed_message(400, R"({"type":"snapshot_index","version":2,"files":{"evil":999},"snapshots":{"snap1":301}})");
+    for (int i = 0; i < 60; ++i) {
+        fake->seed_message(500 + i, "filler message " + std::to_string(i));
+    }
+    auto cfg = ConfigManager::instance().get();
+    cfg.index_msg_id = 0;
+    ConfigManager::instance().set(cfg);
+    ConfigManager::instance().save();
+    fake->pinned_id = 0;
+
+    IndexManager mgr(*fake);
+    ASSERT_TRUE(mgr.load(CHAT));
+    EXPECT_FALSE(mgr.index().files.contains("evil"));
+    EXPECT_TRUE(mgr.index().files.contains("fileA"));
+    EXPECT_TRUE(mgr.index().files.contains("fileB"));
+    EXPECT_EQ(mgr.index_message_id(), VAULT_MSG);
+}
+
+// F-21 compatibility — a TYPELESS files+version message still
+// loads on shape. This is the production population, not just
+// legacy: this tree's VaultIndex serialisation writes no type
+// field at all (models/vault_index.hpp to_json).
+TEST_F(IndexIsolation, F21PredicateTypelessLegacyStillAccepted) {
+    fake->seed_message(400, R"({"version":1,"files":{"legacy":222}})");
+    auto cfg = ConfigManager::instance().get();
+    cfg.index_msg_id = 0;
+    ConfigManager::instance().set(cfg);
+    ConfigManager::instance().save();
+    fake->pinned_id = 400;
+
+    IndexManager mgr(*fake);
+    ASSERT_TRUE(mgr.load(CHAT));
+    EXPECT_TRUE(mgr.index().files.contains("legacy"));
+    EXPECT_EQ(mgr.index_message_id(), 400);
+}
+
+// F-21 compatibility — a message typed "vault_index" with no
+// files/version still passes clause 1 (type precedence only
+// rejects a PRESENT, conflicting type).
+TEST_F(IndexIsolation, F21PredicateTypedWithoutFilesAccepted) {
+    fake->seed_message(400, R"({"type":"vault_index","version":7})");
+    auto cfg = ConfigManager::instance().get();
+    cfg.index_msg_id = 0;
+    ConfigManager::instance().set(cfg);
+    ConfigManager::instance().save();
+    fake->pinned_id = 400;
+
+    IndexManager mgr(*fake);
+    ASSERT_TRUE(mgr.load(CHAT));
+    EXPECT_EQ(mgr.index().version, 7);
     EXPECT_EQ(mgr.index_message_id(), 400);
 }
 
