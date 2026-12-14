@@ -1,4 +1,5 @@
 #include "client.hpp"
+#include "td_boundary.hpp"
 #include "session.hpp"
 #include "qr.hpp"
 #include "../util/logging.hpp"
@@ -193,6 +194,8 @@ static std::string maybe_compress(const std::string& text) {
 class TelegramClient::Impl {
 public:
     Impl() = default;
+    explicit Impl(std::unique_ptr<TdBoundary> boundary)
+        : injected_boundary_(std::move(boundary)) {}
     ~Impl() { stop(); }
 
     // ── Connection ──────────────────────────────────────────────────
@@ -206,7 +209,14 @@ public:
         std::filesystem::create_directories(db_dir_);
         std::filesystem::create_directories(files_dir_);
 
-        client_ = std::make_unique<::td::Client>();
+        // Seam B: an injected (scripted) boundary replaces the real
+        // td::Client in fault-injection tests; production always takes
+        // the RealTdBoundary path.
+        if (injected_boundary_) {
+            client_ = std::move(injected_boundary_);
+        } else {
+            client_ = std::make_unique<RealTdBoundary>();
+        }
 
         // Set up tdlib logging synchronously via execute()
         ::td::Client::execute({0, make_object<tda::setLogVerbosityLevel>(0)});
@@ -1352,7 +1362,8 @@ private:
     }
 
     // ── State ───────────────────────────────────────────────────────
-    std::unique_ptr<::td::Client> client_;
+    std::unique_ptr<TdBoundary> client_;
+    std::unique_ptr<TdBoundary> injected_boundary_;
     std::thread client_thread_;
     std::atomic<bool> running_{false};
     bool ready_{};
@@ -1382,6 +1393,9 @@ private:
 
 // ── Public API ────────────────────────────────────────────────────────
 TelegramClient::TelegramClient() : impl_(std::make_unique<Impl>()) {}
+
+TelegramClient::TelegramClient(std::unique_ptr<TdBoundary> boundary)
+    : impl_(std::make_unique<Impl>(std::move(boundary))) {}
 TelegramClient::~TelegramClient() = default;
 
 bool TelegramClient::connect() { return impl_->connect(); }
