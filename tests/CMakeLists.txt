@@ -93,6 +93,13 @@ if(TV_BUILD_TDLIB)
     target_include_directories(test_download_callbacks PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(test_download_callbacks PRIVATE tv_app tv_core GTest::gtest_main pthread)
     add_test(NAME test_download_callbacks COMMAND test_download_callbacks)
+# F-11: ShareServer suite — needs F-13(a)'s FakeTransport, so it
+# registers only where the seam is present.
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/fake_transport.hpp)
+    add_executable(test_share_server test_share_server.cpp)
+    target_include_directories(test_share_server PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(test_share_server PRIVATE tv_app tv_core GTest::gtest_main pthread)
+    add_test(NAME test_share_server COMMAND test_share_server)
 endif()
 # ScheduleManager::run() drives BackupEngine, and gc drives TeleVault /
 # TelegramClient. Those live in tv_app (real defs with TDLib, stubs
