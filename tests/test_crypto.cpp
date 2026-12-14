@@ -240,3 +240,84 @@ TEST(CryptoTest, FallbackSaltDualWireFormat) {
     auto pt = decrypt_chunk(ct, pass, fallback_salt);
     EXPECT_EQ(pt, plaintext);
 }
+
+// ── KDF pinning (T-5, F-13d) ────────────────────────────────────────────
+// Production key derivation is Scrypt and must never silently change:
+// swapping derive_key()'s algorithm or parameters would orphan every
+// existing chunk. These tests pin derive_key() to a recorded vector and
+// to the explicit Scrypt parameters, prove it is NOT the Argon2id path,
+// and round-trip all three KDF paths through AES-256-GCM.
+namespace {
+constexpr std::string_view kPinPassword = "televault-kdf-pinning-vector";
+const std::vector<uint8_t> kPinSalt = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+                                       0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F};
+// Recorded vector: Scrypt(N=2^17, r=8, p=1, dklen=32) over the inputs
+// above, computed independently of this codebase (Python hashlib.scrypt,
+// the same algorithm the original Python implementation used).
+const std::array<uint8_t, 32> kPinScryptVector = {
+    0x64, 0xb8, 0xb2, 0xd6, 0xb4, 0x5b, 0x88, 0xc7, 0x88, 0x69, 0x70, 0x06, 0xa5, 0x29, 0x54, 0xc7,
+    0x83, 0x33, 0xd0, 0xd7, 0xb9, 0xab, 0x4c, 0xc8, 0x0c, 0x30, 0x90, 0x1c, 0x02, 0x51, 0x64, 0xe7};
+} // namespace
+
+TEST(KdfPinning, DefaultDeriveKeyMatchesRecordedScryptVector) {
+    auto key = derive_key(kPinPassword, kPinSalt);
+    EXPECT_EQ(key, kPinScryptVector)
+        << "derive_key() no longer produces the recorded Scrypt vector — "
+           "the production KDF changed and existing chunks would be orphaned";
+}
+
+TEST(KdfPinning, DefaultDeriveKeyEqualsExplicitScrypt) {
+    auto via_default = derive_key(kPinPassword, kPinSalt);
+    auto via_explicit = derive_key_scrypt(kPinPassword, kPinSalt, 1 << 17, 8, 1);
+    EXPECT_EQ(via_default, via_explicit);
+}
+
+TEST(KdfPinning, DefaultDeriveKeyIsNotArgon2id) {
+    std::array<uint8_t, 32> argon_key;
+    try {
+        argon_key = derive_key_argon2id(kPinPassword, kPinSalt);
+    } catch (const std::runtime_error& e) {
+        GTEST_SKIP() << "ARGON2ID not available on this OpenSSL: " << e.what();
+    }
+    EXPECT_NE(derive_key(kPinPassword, kPinSalt), argon_key)
+        << "derive_key() matches the Argon2id path — the default was swapped";
+}
+
+TEST(KdfPinning, ThreePathRoundTrips) {
+    const std::vector<uint8_t> plaintext = {'p', 'i', 'n', 'n', 'e', 'd', '!'};
+
+    auto scrypt_key = derive_key(kPinPassword, kPinSalt);
+    auto pbkdf2_key = derive_key_pbkdf2(kPinPassword, kPinSalt, 100000);
+
+    auto ct_scrypt = encrypt_chunk(plaintext, scrypt_key);
+    EXPECT_EQ(decrypt_chunk(ct_scrypt, scrypt_key), plaintext);
+    // A key from a different path must not open it.
+    EXPECT_THROW(decrypt_chunk(ct_scrypt, pbkdf2_key), std::runtime_error);
+
+    auto ct_pbkdf2 = encrypt_chunk(plaintext, pbkdf2_key);
+    EXPECT_EQ(decrypt_chunk(ct_pbkdf2, pbkdf2_key), plaintext);
+    EXPECT_THROW(decrypt_chunk(ct_pbkdf2, scrypt_key), std::runtime_error);
+
+    // Argon2id path, where the OpenSSL provides it (Ubuntu 24.04's 3.0.x
+    // does not — see the parity test). No GTEST_SKIP here: the Scrypt and
+    // PBKDF2 round-trips above are this test's substance on every machine,
+    // and a skip verdict would hide them on exactly the machines that
+    // lack Argon2id.
+    try {
+        auto argon_key = derive_key_argon2id(kPinPassword, kPinSalt);
+        auto ct_argon = encrypt_chunk(plaintext, argon_key);
+        EXPECT_EQ(decrypt_chunk(ct_argon, argon_key), plaintext);
+        EXPECT_THROW(decrypt_chunk(ct_argon, scrypt_key), std::runtime_error);
+    } catch (const std::runtime_error&) {
+        // Argon2id unavailable on this OpenSSL; nothing further to check.
+    }
+}
+
+TEST(KdfPinning, CorruptedTagFailsOnDerivedKey) {
+    const std::vector<uint8_t> plaintext = {'t', 'a', 'g', 'g', 'e', 'd'};
+    auto key = derive_key(kPinPassword, kPinSalt);
+    auto ct = encrypt_chunk(plaintext, key);
+    ASSERT_FALSE(ct.empty());
+    ct.back() ^= 0xFF; // corrupt the GCM tag
+    EXPECT_THROW(decrypt_chunk(ct, key), std::runtime_error);
+}
