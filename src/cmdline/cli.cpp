@@ -204,7 +204,11 @@ namespace {
                 return 1;
             }
             if (!ctx.tg_client.is_valid_channel(channel_id)) {
-                print_error("Invalid channel ID or bot not in channel");
+                // F-10 / C-6: name the failed check; channel_id is
+                // NOT saved (validate-then-write below stays intact).
+                std::string why = ctx.tg_client.last_channel_check_error();
+                print_error("Channel check failed" + (why.empty() ? std::string() : " (" + why + ")") +
+                            " — TeleVault requires a private channel you own or administer, with no other members.");
                 return 1;
             }
             ctx.tg_client.set_channel(channel_id);

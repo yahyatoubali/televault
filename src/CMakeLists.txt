@@ -117,6 +117,7 @@ if(TV_BUILD_TDLIB)
         telegram/transport.hpp
         telegram/tv1_text.hpp
         telegram/client.hpp
+        telegram/channel_check.hpp
         telegram/auth.hpp
         telegram/session.hpp
         core/vault.hpp

@@ -42,6 +42,7 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/fake_transport.hpp)
     target_link_libraries(test_backup_incremental PRIVATE tv_app tv_core GTest::gtest_main pthread)
     add_test(NAME test_backup_incremental COMMAND test_backup_incremental)
 endif()
+add_tv_test(test_channel_validation)
 
 # F-17: exit-code matrix scenarios (need the F-13(b) CLI harness;
 # registers where both branches are present).
