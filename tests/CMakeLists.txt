@@ -6,7 +6,33 @@ function(add_tv_test NAME)
     add_test(NAME ${NAME} COMMAND ${NAME})
 endfunction()
 
+add_tv_test(test_tempfile)
+add_tv_test(test_chunk_config)
 add_tv_test(test_models)
+
+# F-8 behavioural suite: needs F-13(a)'s FakeTransport + seam, so it
+# registers only where both branches are present.
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/fake_transport.hpp)
+    add_executable(test_chunk_push_pull test_chunk_push_pull.cpp)
+    target_include_directories(test_chunk_push_pull PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(test_chunk_push_pull PRIVATE tv_app tv_core GTest::gtest_main pthread)
+    add_test(NAME test_chunk_push_pull COMMAND test_chunk_push_pull)
+endif()
+# F-12: read-path integrity suite — needs F-13(a)'s FakeTransport +
+# seam, so it registers only where both branches are present.
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/fake_transport.hpp)
+    add_executable(test_read_path_integrity test_read_path_integrity.cpp)
+    target_include_directories(test_read_path_integrity PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(test_read_path_integrity PRIVATE tv_app tv_core GTest::gtest_main pthread)
+    add_test(NAME test_read_path_integrity COMMAND test_read_path_integrity)
+endif()
+# F-19a: pull retry/resume suite — same FakeTransport requirement.
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/fake_transport.hpp)
+    add_executable(test_pull_resume test_pull_resume.cpp)
+    target_include_directories(test_pull_resume PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(test_pull_resume PRIVATE tv_app tv_core GTest::gtest_main pthread)
+    add_test(NAME test_pull_resume COMMAND test_pull_resume)
+endif()
 add_tv_test(test_retry)
 add_tv_test(test_crypto)
 add_tv_test(test_compression)

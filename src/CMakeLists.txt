@@ -7,6 +7,7 @@ set(CORE_SOURCES
     util/format.cpp
     util/platform.cpp
     util/shutdown.cpp
+    util/tempfile.cpp
     crypto/aes256gcm.cpp
     crypto/kdf.cpp
     crypto/stream.cpp
@@ -19,6 +20,7 @@ set(CORE_SOURCES
     preview/preview.cpp
     gc/gc.cpp
     core/journal.cpp
+    core/pull_journal.cpp
     schedule/schedule.cpp
     schedule/systemd.cpp
     telegram/qr.cpp
@@ -32,6 +34,7 @@ set(CORE_HEADERS
     util/format.hpp
     util/platform.hpp
     util/shutdown.hpp
+    util/tempfile.hpp
     crypto/aes256gcm.hpp
     crypto/kdf.hpp
     crypto/stream.hpp
@@ -44,6 +47,7 @@ set(CORE_HEADERS
     preview/preview.hpp
     gc/gc.hpp
     core/journal.hpp
+    core/pull_journal.hpp
     schedule/schedule.hpp
     schedule/systemd.hpp
     telegram/qr.hpp

@@ -1,5 +1,6 @@
 #include "s3_server.hpp"
 #include "../core/vault.hpp"
+#include "../util/tempfile.hpp"
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 #include <boost/asio/ip/tcp.hpp>
@@ -328,14 +329,19 @@ private:
         }
 
         if (method == "PUT") {
-            // Write payload to temp file and push
-            auto tmp_path = std::filesystem::temp_directory_path() /
-                std::format("tvt_s3_upload_{}_{}", std::rand(), std::filesystem::path(key).filename().string());
-
-            {
-                std::ofstream f(tmp_path, std::ios::binary);
-                f.write(req.body().data(), req.body().size());
+            // Write payload to temp file and push (F-7: safe temp; the
+            // attacker-influenced object key is deliberately NOT part of
+            // the temp name — it appears in logs only)
+            auto t = create_unique_temp(std::filesystem::temp_directory_path(), "tvt_s3_upload_");
+            if (!t) {
+                http::response<http::string_body> res{http::status::internal_server_error, req.version()};
+                res.body() = "<Error><Code>InternalError</Code><Message>Failed to create temp file</Message></Error>";
+                res.prepare_payload();
+                return res;
             }
+            auto tmp_path = t->path;
+            t->stream.write(req.body().data(), static_cast<std::streamsize>(req.body().size()));
+            t->stream.close();
 
             VaultOptions vopts;
             vopts.password = opts_.password;
