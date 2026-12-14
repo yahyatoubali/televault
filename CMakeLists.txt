@@ -13,6 +13,22 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# ── Compiler floor (F-18) ─────────────────────────────────────────────
+# TeleVault uses C++23 <print> and friends; fail at configure time with
+# a clear message instead of 90% into the build. Host compiler only —
+# this is a version check, not a standard check, and does not interact
+# with TDLib's own subproject settings.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
+    message(FATAL_ERROR "TeleVault requires GCC 14+ (C++23 <print>); found GCC ${CMAKE_CXX_COMPILER_VERSION}.")
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 18)
+    message(FATAL_ERROR "TeleVault requires Clang 18+ (C++23 <print>); found Clang ${CMAKE_CXX_COMPILER_VERSION}.")
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)
+    # Floor set to what the macos-14 CI runners ship (Xcode 15.x) and pass with.
+    message(FATAL_ERROR "TeleVault requires AppleClang 15+ (Xcode 15+); found ${CMAKE_CXX_COMPILER_VERSION}.")
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    message(WARNING "MSVC is an untested platform for TeleVault; no compiler floor is enforced.")
+endif()
+
 # ── Options ────────────────────────────────────────────────────────────
 option(TV_BUILD_TDLIB "Build with tdlib Telegram support" OFF)
 if(APPLE)

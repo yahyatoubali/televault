@@ -43,6 +43,9 @@ jobs:
           echo "tag=${TAG_NAME}" >> $GITHUB_OUTPUT
           echo "version=${VERSION}" >> $GITHUB_OUTPUT
 
+      - name: Check Version Consistency (F-18)
+        run: ./scripts/check_version_consistency.sh "${{ steps.vars.outputs.version }}"
+
       - name: Install Dependencies (Linux)
         if: matrix.os == 'linux'
         run: |
@@ -119,6 +122,9 @@ jobs:
           echo "tag=${TAG_NAME}" >> $GITHUB_OUTPUT
           echo "version=${VERSION}" >> $GITHUB_OUTPUT
 
+      - name: Check Version Consistency (F-18)
+        run: ./scripts/check_version_consistency.sh "${{ steps.vars.outputs.version }}"
+
       - name: Download macOS Artifacts
         uses: actions/download-artifact@v4
         with:
@@ -184,3 +190,13 @@ jobs:
           generate_release_notes: true
           draft: false
           prerelease: false
+
+      - name: Formula Update Checklist (manual step, F-18)
+        run: |
+          echo "Post-release manual step: paste these sha256 values into Formula/televault.rb"
+          echo "(the Formula's sha256 is only knowable now that the release exists;"
+          echo " automating this with a bot commit to main is deliberately NOT done)"
+          cd release-assets
+          for f in televault-v*.tar.gz; do
+            echo "$f -> $(sha256sum "$f" | cut -d' ' -f1)"
+          done
