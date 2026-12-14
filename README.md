@@ -49,7 +49,7 @@
 | **Throughput** | Native C++23 / TDLib MTProto engine | Browser / Python wrappers |
 | **Snapshot Backups** | Isolated GFS retention engine | Expensive snapshot add-ons |
 
-TeleVault turns a **private Telegram channel** into an encrypted, unlimited cloud storage drive. No local database is needed — everything lives as pinned index messages and reply chains in the channel. Plaintext data and passwords never leave your machine.
+TeleVault turns a **private Telegram channel** into an encrypted, unlimited cloud storage drive. No local database is needed — everything lives as pinned index messages and reply chains in the channel. Your file contents are encrypted before they leave your machine; metadata and the file index are stored as plaintext JSON on your private Telegram channel.
 
 ---
 
