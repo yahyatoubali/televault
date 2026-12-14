@@ -11,7 +11,7 @@
 
 namespace tv {
 
-class TelegramClient;
+class ITelegramTransport;
 
 struct ProgressInfo {
     uint64_t current{};
@@ -52,7 +52,7 @@ class IndexManager;
 
 class TeleVault {
 public:
-    explicit TeleVault(TelegramClient& tg);
+    explicit TeleVault(ITelegramTransport& tg);
     ~TeleVault();
 
     TeleVault(const TeleVault&) = delete;

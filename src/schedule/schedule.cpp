@@ -13,6 +13,9 @@
 #ifdef TV_BUILD_TDLIB
 #include "../backup/engine.hpp"
 #include "../core/vault.hpp"
+#include "../telegram/client.hpp" // complete TelegramClient: the seam's
+                                   // interface conversion at the
+                                   // BackupEngine call below needs it
 #endif
 
 namespace tv {

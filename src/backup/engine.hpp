@@ -9,9 +9,11 @@
 
 namespace tv {
 
+class ITelegramTransport;
+
 class BackupEngine {
 public:
-    BackupEngine(TeleVault& vault, TelegramClient& tg);
+    BackupEngine(TeleVault& vault, ITelegramTransport& tg);
     ~BackupEngine();
 
     bool create_snapshot(const std::string& name,

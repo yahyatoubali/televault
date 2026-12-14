@@ -8,11 +8,11 @@
 
 namespace tv {
 
-class TelegramClient;
+class ITelegramTransport;
 
 class IndexManager {
 public:
-    explicit IndexManager(TelegramClient& tg);
+    explicit IndexManager(ITelegramTransport& tg);
 
     bool load(int64_t chat_id);
     bool save(int64_t chat_id);
@@ -25,7 +25,7 @@ public:
     [[nodiscard]] int64_t index_message_id() const { return index_message_id_; }
 
 private:
-    TelegramClient& tg_;
+    ITelegramTransport& tg_;
     VaultIndex index_;
     int64_t index_message_id_{0};
     mutable std::mutex mutex_;

@@ -22,6 +22,18 @@ add_tv_test(test_qr)
 target_link_libraries(test_schedule PRIVATE tv_app)
 target_link_libraries(test_gc PRIVATE tv_app)
 
+# F-13a: FakeTransport contract + the §2 index-isolation invariant suite.
+# Both link tv_app (real IndexManager/BackupEngine/TeleVault over the fake).
+add_executable(test_fake_transport test_fake_transport.cpp)
+target_include_directories(test_fake_transport PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_fake_transport PRIVATE tv_app tv_core GTest::gtest_main pthread)
+add_test(NAME test_fake_transport COMMAND test_fake_transport)
+
+add_executable(test_index_isolation test_index_isolation.cpp)
+target_include_directories(test_index_isolation PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_index_isolation PRIVATE tv_app tv_core GTest::gtest_main pthread)
+add_test(NAME test_index_isolation COMMAND test_index_isolation)
+
 add_executable(m2_cross_helper m2_cross_helper.cpp)
 target_include_directories(m2_cross_helper PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(m2_cross_helper PRIVATE tv_core pthread)

@@ -6,7 +6,7 @@
 
 namespace tv {
 
-IndexManager::IndexManager(TelegramClient& tg) : tg_(tg) {}
+IndexManager::IndexManager(ITelegramTransport& tg) : tg_(tg) {}
 
 int64_t IndexManager::find_pinned_message_id(int64_t chat_id) const {
     return tg_.get_pinned_message_id(chat_id);
