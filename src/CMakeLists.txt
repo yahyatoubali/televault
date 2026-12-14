@@ -96,6 +96,7 @@ set(APP_HEADERS
 if(TV_BUILD_TDLIB)
     list(APPEND APP_SOURCES
         telegram/client.cpp
+        telegram/tv1_text.cpp
         telegram/auth.cpp
         telegram/session.cpp
         core/vault.cpp
@@ -109,6 +110,7 @@ if(TV_BUILD_TDLIB)
     )
     list(APPEND APP_HEADERS
         telegram/transport.hpp
+        telegram/tv1_text.hpp
         telegram/client.hpp
         telegram/auth.hpp
         telegram/session.hpp
