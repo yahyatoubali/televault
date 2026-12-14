@@ -54,6 +54,7 @@ set(CORE_HEADERS
     models/file_metadata.hpp
     models/vault_index.hpp
     models/snapshot.hpp
+    models/retention.hpp
     models/config.hpp
     models/transfer_progress.hpp
 )
@@ -123,6 +124,7 @@ if(TV_BUILD_TDLIB)
         core/index.hpp
         core/app_context.hpp
         backup/engine.hpp
+        backup/incremental.hpp
         backup/snapshot.hpp
         watcher/watcher.hpp
         webdav/stream_server.hpp

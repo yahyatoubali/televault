@@ -20,6 +20,7 @@
 #include "fake_transport.hpp"
 
 #include "backup/engine.hpp"
+#include "chunker/hash.hpp"
 #include "core/index.hpp"
 #include "core/vault.hpp"
 #include "models/file_metadata.hpp"
@@ -79,12 +80,13 @@ protected:
         idx.snapshots = {{"snap1", 301}};
         return nlohmann::json(idx).dump();
     }
-    static std::string dump_metadata(const std::string& id, const std::string& name) {
+    static std::string dump_metadata(const std::string& id, const std::string& name,
+                                     const std::string& hash = "") {
         FileMetadata m;
         m.id = id;
         m.name = name;
         m.size = 5;
-        m.hash = "hash-" + id;
+        m.hash = hash.empty() ? "hash-" + id : hash;
         return nlohmann::json(m).dump();
     }
     static std::string dump_snapshot() {
@@ -96,7 +98,17 @@ protected:
 
     void seed_fixture() {
         fake->seed_message(VAULT_MSG, dump_vault_index());
-        fake->seed_message(201, dump_metadata("fileA", "a.txt"));
+        // F-14b alignment: the incremental-create cases back up a
+        // local a.txt whose content is "hello". Under the
+        // hash-based unchanged rule, the seeded entry only counts
+        // as already-backed-up if its recorded hash is the real
+        // Blake3 of that content — a placeholder hash can no
+        // longer prove "unchanged" (that was the name-only era's
+        // assumption, and it is what F-14b removed).
+        const std::string hello = "hello";
+        fake->seed_message(201, dump_metadata("fileA", "a.txt",
+            tv::hash_data(std::span<const uint8_t>(
+                reinterpret_cast<const uint8_t*>(hello.data()), hello.size()))));
         fake->seed_message(202, dump_metadata("fileB", "b.txt"));
         fake->seed_message(SNAP_MSG, dump_snapshot_index());
         fake->seed_message(301, dump_snapshot());
@@ -493,10 +505,15 @@ TEST_F(IndexIsolation, Iso09InterleavedOperations) {
     EXPECT_TRUE(nlohmann::json::parse(fake->find(VAULT_MSG)->text)["files"].contains("fileC"));
 
     // 3. backup prune (keep everything)
+    // F-14a alignment: this step used to express "keep everything"
+    // by setting the alias fields (daily/weekly/monthly) to huge
+    // values. Retention now reads keep_* only — the aliases are
+    // deprecated-for-read, so that construction silently became
+    // the default {7,4,6} policy and pruned snap1 (same-day
+    // bucket, not the newest). keep_all is the correct post-F-14
+    // way to say "keep everything".
     RetentionPolicy keep_everything;
-    keep_everything.daily = 36500;
-    keep_everything.weekly = 5200;
-    keep_everything.monthly = 1200;
+    keep_everything.keep_all = true;
     std::string vault_after_save = fake->find(VAULT_MSG)->text;
     ASSERT_TRUE(engine.prune_snapshots(keep_everything));
     EXPECT_EQ(fake->find(VAULT_MSG)->text, vault_after_save);

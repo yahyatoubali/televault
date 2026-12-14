@@ -1122,9 +1122,15 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         ensure_vault(ctx);
         BackupEngine engine(*ctx.vault, ctx.tg_client);
         RetentionPolicy pol;
-        pol.daily = daily;
-        pol.weekly = weekly;
-        pol.monthly = monthly;
+        // F-14a: the selection reads keep_* ONLY. This site used to
+        // write the alias fields (daily/weekly/monthly), which
+        // worked only because the old selection read them; with no
+        // JSON round-trip in the prune path to sync them, the
+        // user's --keep-* arguments were silently ignored and the
+        // default {7,4,6} always applied. Write keep_*.
+        pol.keep_daily = daily;
+        pol.keep_weekly = weekly;
+        pol.keep_monthly = monthly;
         if (engine.prune_snapshots(pol)) {
             print_success("Snapshots pruned according to retention policy.");
         } else {
