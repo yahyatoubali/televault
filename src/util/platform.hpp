@@ -18,4 +18,12 @@ struct SystemInfo {
 [[nodiscard]] bool supports_kitty_protocol();
 [[nodiscard]] std::string get_temp_dir();
 
+// F-9: read one line from stdin with terminal echo disabled when stdin
+// is a TTY (POSIX termios / Windows console mode), restored on every
+// exit path. On a non-TTY stdin (pipe, file, automation) the line is
+// read plainly, so scripts and tests are unaffected. The prompt is
+// printed first either way. Returns the line without its newline
+// (empty string on EOF). The content is never logged.
+[[nodiscard]] std::optional<std::string> read_secret_line(std::string_view prompt);
+
 } // namespace tv

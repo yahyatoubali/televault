@@ -8,6 +8,7 @@
 #include "../util/config.hpp"
 #include "../util/format.hpp"
 #include "../util/tempfile.hpp"
+#include "../util/platform.hpp"
 #include "../preview/preview.hpp"
 #include "../backup/engine.hpp"
 #include "../watcher/watcher.hpp"
@@ -45,6 +46,9 @@
 #if defined(__unix__) || defined(__APPLE__)
 #include <sys/ioctl.h>
 #include <unistd.h>
+#endif
+#ifdef _WIN32
+#include <io.h>
 #endif
 
 namespace tv {
@@ -97,9 +101,8 @@ namespace {
             std::string api_id_str;
             std::getline(std::cin, api_id_str);
 
-            std::print("Enter API Hash: ");
-            std::string api_hash;
-            std::getline(std::cin, api_hash);
+            // F-9 / D11: the api_hash is a credential — hidden entry.
+            std::string api_hash = read_secret_line("Enter API Hash: ").value_or("");
 
             int32_t api_id = 0;
             try {
@@ -135,10 +138,11 @@ namespace {
         };
 
         auto pw_cb = []() -> std::string {
-            std::print("Enter your 2FA password: ");
-            std::string pw;
-            std::getline(std::cin, pw);
-            return pw;
+            // F-9: hidden entry for the 2FA password. (The one-time code
+            // callback above stays visible on purpose — D11: a one-time
+            // code is not a reusable secret, and hiding it harms
+            // usability; flagged in the F-9 PR for the Auditor/Master.)
+            return read_secret_line("Enter your 2FA password: ").value_or("");
         };
 
         if (use_qr) {
@@ -269,11 +273,39 @@ namespace {
             if (std::string(env_pw).length() > 0) return std::string(env_pw);
         }
         if (prompt_if_empty) {
-            std::print("Enter encryption password: ");
-            std::string pw;
-            std::getline(std::cin, pw);
-            return pw;
+            return read_secret_line("Enter encryption password: ").value_or("");
         }
+        return {};
+    }
+
+    // F-9: like resolve_password, but for contexts where a password is
+    // being SET for new encryption — an interactively prompted password
+    // is confirmed by a second hidden prompt (a typo here would encrypt
+    // a vault with the wrong password). Explicit (-p) and env passwords
+    // are deliberate input and are NOT confirmed; a non-TTY stdin skips
+    // confirmation for the same reason. Max 3 attempts, then empty
+    // (callers treat empty as abort).
+    std::string resolve_new_password(const std::string& explicit_pw) {
+        if (!explicit_pw.empty()) return explicit_pw;
+        if (const char* env_pw = std::getenv("TELEVAULT_PASSWORD")) {
+            if (std::string(env_pw).length() > 0) return std::string(env_pw);
+        }
+#ifndef _WIN32
+        const bool interactive = ::isatty(STDIN_FILENO) != 0;
+#else
+        const bool interactive = ::_isatty(::_fileno(stdin)) != 0;
+#endif
+        if (!interactive) {
+            return read_secret_line("Enter encryption password: ").value_or("");
+        }
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            auto first = read_secret_line("Enter encryption password: ").value_or("");
+            if (first.empty()) return {};
+            auto second = read_secret_line("Confirm encryption password: ").value_or("");
+            if (first == second) return first;
+            print_error("Passwords do not match, try again");
+        }
+        print_error("Too many mismatched attempts");
         return {};
     }
 
@@ -296,7 +328,7 @@ namespace {
         opts.compressed = cfg.compression;
 
         if (opts.encrypted) {
-            opts.password = resolve_password(password);
+            opts.password = resolve_new_password(password);
             if (opts.password.empty()) {
                 print_error("Password cannot be empty when encryption is enabled");
                 return;
@@ -1042,7 +1074,7 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         auto& cfg = ConfigManager::instance().get();
         std::string pass = password;
         if (cfg.encryption && pass.empty()) {
-            pass = resolve_password("");
+            pass = resolve_new_password("");
             if (pass.empty()) {
                 print_error("Password cannot be empty when encryption is enabled");
                 return;
@@ -1451,7 +1483,9 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
         e.interval = iv;
         // Prompt when neither -p nor TELEVAULT_PASSWORD is set, so timer
         // runs have a stored password (kept in a 0600 .env companion file).
-        e.password = password.empty() ? resolve_password("") : password;
+        // F-9: resolve_new_password confirms only the interactive prompt;
+        // an explicit -p or env value passes through unconfirmed.
+        e.password = resolve_new_password(password);
         e.incremental = incremental;
         e.exclude_patterns = excludes;
         if (install && e.password.empty()) {

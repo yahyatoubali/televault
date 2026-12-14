@@ -42,6 +42,17 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/fake_transport.hpp)
     target_link_libraries(test_backup_incremental PRIVATE tv_app tv_core GTest::gtest_main pthread)
     add_test(NAME test_backup_incremental COMMAND test_backup_incremental)
 endif()
+
+# F-9: helper binary + PTY/pipe scenarios for read_secret_line.
+add_executable(test_secret_prompt test_secret_prompt.cpp)
+target_include_directories(test_secret_prompt PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_secret_prompt PRIVATE tv_core pthread)
+add_test(NAME secret_line_not_echoed
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/pty/test_secret_prompt.py pty_echo
+            $<TARGET_FILE:test_secret_prompt>)
+add_test(NAME secret_line_pipe_fallback
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/pty/test_secret_prompt.py pipe
+            $<TARGET_FILE:test_secret_prompt>)
 add_tv_test(test_retry)
 add_tv_test(test_crypto)
 add_tv_test(test_compression)
