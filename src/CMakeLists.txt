@@ -6,6 +6,7 @@ set(CORE_SOURCES
     util/retry.cpp
     util/format.cpp
     util/platform.cpp
+    util/shutdown.cpp
     crypto/aes256gcm.cpp
     crypto/kdf.cpp
     crypto/stream.cpp
@@ -30,6 +31,7 @@ set(CORE_HEADERS
     util/retry.hpp
     util/format.hpp
     util/platform.hpp
+    util/shutdown.hpp
     crypto/aes256gcm.hpp
     crypto/kdf.hpp
     crypto/stream.hpp
