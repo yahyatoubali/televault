@@ -56,17 +56,4 @@ std::vector<uint8_t> decrypt_chunk(
     std::span<const uint8_t> fallback_salt = {}
 );
 
-// Whole-file encryption/decryption utilities
-void encrypt_file_simple(
-    const std::string& input_path,
-    const std::string& output_path,
-    std::string_view password
-);
-
-void decrypt_file_simple(
-    const std::string& input_path,
-    const std::string& output_path,
-    std::string_view password
-);
-
 } // namespace tv

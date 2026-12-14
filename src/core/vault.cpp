@@ -40,10 +40,6 @@ public:
     int64_t channel_id_{};
     bool low_resource_{};
 
-    // Encryption
-    std::array<uint8_t, 32> master_key{};
-    bool have_key{};
-
     mutable std::unordered_map<int64_t, FileMetadata> metadata_cache_;
     mutable std::mutex cache_mutex_;
     mutable std::chrono::steady_clock::time_point last_sync_time_{};
@@ -81,16 +77,6 @@ public:
 
         index_mgr = std::make_unique<IndexManager>(tg);
         return index_mgr->load(channel_id);
-    }
-
-    // ── Key derivation ──────────────────────────────────────────────
-    void derive_master_key(const std::string& password) {
-        std::string salt_str = "televault" + std::to_string(channel_id_);
-        std::span<const uint8_t> salt(
-            reinterpret_cast<const uint8_t*>(salt_str.data()), salt_str.size());
-        auto key = derive_key(password, salt);
-        master_key = key;
-        have_key = true;
     }
 
     // ── Upload pipeline (Streaming chunking with bounded RAM) ──────
@@ -528,12 +514,12 @@ public:
 
     // Verify + decode one chunk's ciphertext, in pull's order:
     // (1) ciphertext hash vs ci.hash BEFORE decrypt (unconditional,
-    // exactly as pull has always done); (2) decrypt — the
-    // password/master_key branch logic preserved verbatim (the
-    // master_key branch's fate is F-15's; have_key has no callers
-    // today, so this is behaviour-identical for the password paths);
-    // (3) tolerant decompress; (4) plaintext hash vs ci.original_hash
-    // when one is stored (empty = legacy entry, nothing to check).
+    // exactly as pull has always done); (2) decrypt with the
+    // password overload + fallback salt (the dead master_key
+    // branch was removed by F-15a — it was unreachable, so this
+    // is exactly the live behaviour); (3) tolerant decompress;
+    // (4) plaintext hash vs ci.original_hash when one is stored
+    // (empty = legacy entry, nothing to check).
     // Residual, stated honestly: the stored hashes live in metadata
     // that is itself attacker-editable if the channel is compromised;
     // this catches corruption and cross-file substitution against
@@ -548,11 +534,7 @@ public:
         }
         try {
             if (meta.encrypted) {
-                if (opts.password.empty() && have_key) {
-                    data = decrypt_chunk(data, std::span<const uint8_t>(master_key));
-                } else {
-                    data = decrypt_chunk(data, opts.password, fallback_salt);
-                }
+                data = decrypt_chunk(data, opts.password, fallback_salt);
             }
             if (meta.compressed) {
                 data = decompress_data_tolerant(data, true);
@@ -1203,11 +1185,7 @@ public:
             std::span<const uint8_t> fallback_salt(
                 reinterpret_cast<const uint8_t*>(salt_str.data()), salt_str.size());
             try {
-                if (password.empty() && have_key) {
-                    data = decrypt_chunk(data, std::span<const uint8_t>(master_key));
-                } else {
-                    data = decrypt_chunk(data, password, fallback_salt);
-                }
+                data = decrypt_chunk(data, password, fallback_salt);
             } catch (const std::exception& e) {
                 spdlog::error("Failed to decrypt manifest document: {}", e.what());
                 return false;
