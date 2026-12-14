@@ -43,6 +43,17 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/fake_transport.hpp)
     add_test(NAME test_backup_incremental COMMAND test_backup_incremental)
 endif()
 
+# F-17: exit-code matrix scenarios (need the F-13(b) CLI harness;
+# registers where both branches are present).
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/cli/cli_harness.py)
+    foreach(sc exit_bad_subcommand exit_missing_required_arg exit_help_zero
+               exit_version_zero exit_whoami_unauthenticated exit_logout_zero)
+        add_test(NAME cli_${sc}
+            COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/cli/exit_code_scenarios.py
+                    $<TARGET_FILE:televault> ${sc})
+    endforeach()
+endif()
+
 # F-9: helper binary + PTY/pipe scenarios for read_secret_line.
 add_executable(test_secret_prompt test_secret_prompt.cpp)
 target_include_directories(test_secret_prompt PRIVATE ${CMAKE_SOURCE_DIR}/src)
