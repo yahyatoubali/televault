@@ -1154,6 +1154,13 @@ private:
 
     void handle_auth_state(ObjectPtr state) {
         if (!state) return;
+        // F-26: any auth state other than the QR-confirmation wait ends
+        // the QR-pending window — the Enter-to-reveal reader stops
+        // consuming stdin within one poll interval, so a code typed at
+        // the fallback prompt is never swallowed by it.
+        if (state->get_id() != tda::authorizationStateWaitOtherDeviceConfirmation::ID) {
+            set_qr_link_pending(false);
+        }
         spdlog::debug("Auth state update: type_id={}", state->get_id());
         AuthState new_state;
         switch (state->get_id()) {
