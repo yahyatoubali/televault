@@ -4,8 +4,63 @@
 #include <fstream>
 #include <iostream>
 #include <nlohmann/json.hpp>
+#include <spdlog/spdlog.h>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 namespace tv {
+
+namespace {
+
+// F-4: write `content` to `final_path` atomically (tmp + rename) with
+// mode 0600 from the moment the file exists at its final path: the tmp
+// file is chmodded BEFORE the rename, so the secret-bearing file never
+// sits at its real path with looser permissions. (Windows: chmod is
+// POSIX-only; the file is still written — Windows ACLs are out of
+// scope, matching the tree's existing portability posture.)
+bool write_private_atomic(const std::filesystem::path& final_path, const std::string& content) {
+    std::error_code ec;
+    std::filesystem::create_directories(final_path.parent_path(), ec);
+    if (ec) return false;
+
+    auto tmp = final_path;
+    tmp += ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        f << content;
+        f.flush();
+        if (!f) {
+            std::filesystem::remove(tmp, ec);
+            return false;
+        }
+    }
+#ifndef _WIN32
+    if (::chmod(tmp.c_str(), 0600) != 0) {
+        std::filesystem::remove(tmp, ec);
+        return false;
+    }
+#endif
+    std::filesystem::rename(tmp, final_path, ec);
+    return !ec;
+}
+
+// F-4 (G-2): create `dir` if needed and tighten it to 0700 whenever it
+// grants group/other access — covers both fresh creation and the
+// pre-existing loose directory on next start.
+void ensure_private_dir(const std::filesystem::path& dir) {
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+#ifndef _WIN32
+    struct stat st {};
+    if (::stat(dir.c_str(), &st) == 0 && (st.st_mode & 0077) != 0) {
+        ::chmod(dir.c_str(), 0700);
+    }
+#endif
+}
+
+} // namespace
 
 ConfigManager& ConfigManager::instance() {
     static ConfigManager inst;
@@ -96,33 +151,22 @@ bool ConfigManager::load() {
 }
 
 void ConfigManager::save() const {
-    auto dir = std::filesystem::path(config_path_).parent_path();
-    std::filesystem::create_directories(dir);
-
-    auto tmp = config_path_ + ".tmp";
-    {
-        std::ofstream f(tmp);
-        nlohmann::json j = config_;
-        f << j.dump(2);
-        f.flush();
+    ensure_private_dir(std::filesystem::path(config_path_).parent_path());
+    nlohmann::json j = config_;
+    if (!write_private_atomic(config_path_, j.dump(2))) {
+        spdlog::error("Failed to save config to {}", config_path_);
     }
-    std::filesystem::rename(tmp, config_path_);
 }
 
 void ConfigManager::save_telegram() const {
-    auto dir = config_dir();
-    std::filesystem::create_directories(dir);
-    auto path = dir + "/telegram.json";
-    auto tmp = path + ".tmp";
-    {
-        std::ofstream f(tmp);
-        nlohmann::json j;
-        j["api_id"] = config_.telegram.api_id;
-        j["api_hash"] = config_.telegram.api_hash;
-        f << j.dump(2);
-        f.flush();
+    ensure_private_dir(config_dir());
+    nlohmann::json j;
+    j["api_id"] = config_.telegram.api_id;
+    j["api_hash"] = config_.telegram.api_hash;
+    auto path = std::filesystem::path(config_dir()) / "telegram.json";
+    if (!write_private_atomic(path, j.dump(2))) {
+        spdlog::error("Failed to save telegram credentials to {}", path.string());
     }
-    std::filesystem::rename(tmp, path);
 }
 
 std::string ConfigManager::config_dir() const {

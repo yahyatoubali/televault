@@ -4,6 +4,9 @@
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 namespace tv {
 
@@ -77,6 +80,17 @@ bool UploadJournal::save() const {
         std::ofstream f(path);
         if (!f) return false;
         f << j.dump(2);
+        f.flush();
+        if (!f) return false;
+        // F-4 (G-2): a journal names what is being uploaded — 0600,
+        // tightened on every save so a pre-existing loose journal is
+        // fixed on its next write.
+#ifndef _WIN32
+        if (::chmod(path.c_str(), 0600) != 0) {
+            spdlog::warn("Failed to set 0600 on upload journal {}", path.string());
+            return false;
+        }
+#endif
         return true;
     } catch (const std::exception& e) {
         spdlog::warn("Failed to write upload journal {}: {}", path.string(), e.what());
