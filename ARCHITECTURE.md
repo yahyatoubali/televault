@@ -4,7 +4,7 @@
 
 TeleVault provides high-performance, unlimited cloud storage by using a private Telegram channel as an encrypted backend store, accessed via MTProto through the official Telegram Database Library (TDLib). 
 
-There is no local database — all persistent state is maintained directly on Telegram as pinned index messages and message reply chains within the channel. Files are compressed with Zstandard, hashed with Blake3, and encrypted with AES-256-GCM on the client before upload, ensuring plaintext never leaves the user's control.
+There is no local database — all persistent state is maintained directly on Telegram as pinned index messages and message reply chains within the channel. Files are compressed with Zstandard, hashed with Blake3, and encrypted with AES-256-GCM on the client before upload. File contents never leave the user's machine in plaintext; the vault's metadata (names, sizes, hashes, index and snapshot entries) is stored as readable JSON in the channel — see the metadata note in §2.
 
 The CLI tool compiles to a single, high-performance native binary `televault` with a convenient `tvt` symlink:
 
@@ -25,8 +25,8 @@ The C++ codebase is organized into a modular static library (`tv_core`) and the 
 | `tv::BackupEngine` (`backup/engine.hpp`) | `src/backup/engine.cpp` | Isolated snapshot backup engine: `create`, `list`, `restore`, `prune`, `delete` |
 | `tv::PreviewEngine` (`preview/preview.hpp`) | `src/preview/preview.cpp` | Instant sub-second chunk-0 terminal previewing, syntax formatting, and MIME classification |
 | `tv::FileWatcher` (`watcher/watcher.hpp`) | `src/watcher/watcher.cpp` | Background directory watcher with real-time change detection and auto-sync |
-| `tv::Crypto` (`crypto/crypto.hpp`) | `src/crypto/crypto.cpp` | AES-256-GCM cipher, Argon2id & PBKDF2 dual-salt key derivation, random nonces |
-| `tv::Compress` (`compress/compress.hpp`) | `src/compress/compress.cpp` | Zstandard streaming compression and decompression with automatic media bypass |
+| `tv::Crypto` (`crypto/aes256gcm.hpp`, `crypto/kdf.hpp`, `crypto/stream.hpp`) | `src/crypto/aes256gcm.cpp`, `src/crypto/kdf.cpp`, `src/crypto/stream.cpp` | AES-256-GCM cipher, Scrypt key derivation (N=2^17, r=8, p=1) with per-chunk random salt, random nonces |
+| `tv::Compress` (`compress/zstd.hpp`, `compress/stream.hpp`) | `src/compress/zstd.cpp`, `src/compress/stream.cpp` | Zstandard streaming compression and decompression with automatic media bypass |
 | `tv::Chunker` (`chunker/chunker.hpp`) | `src/chunker/chunker.cpp` | Multi-threaded file chunking, byte-offset tracking, and Blake3 integrity hashing |
 | `tv::ConfigManager` (`util/config.hpp`) | `src/util/config.cpp` | Thread-safe XDG config persistence (`~/.config/televault/config.json`) |
 | `tv::RetryPolicy` (`util/retry.hpp`) | `src/util/retry.cpp` | Exponential backoff with full jitter for Telegram network operations |
@@ -100,6 +100,10 @@ Private Storage Channel
 }
 ```
 
+The `version` field in this example is a per-save counter (it starts at 1 and increments on every save), not a schema version.
+
+> Metadata note: the VaultIndex, FileMetadata and snapshot messages described in this section are plaintext JSON. Anyone who can read the channel can list the vault's files and confirm known files by their plaintext Blake3 hash (`original_hash`). Channel privacy is therefore a load-bearing part of the security model and is enforced at setup (see the security audit checklist).
+
 ---
 
 ## 3. Data Integrity & Crash Safety
@@ -126,7 +130,7 @@ If the local cache or the pinned message pointer is ever lost:
 Original Plaintext File
      │
      ▼
-Multi-Threaded Chunker (chunk size from config: 256 MB default; low-resource: 32 MB)
+Multi-Threaded Chunker (push uses 256 MB chunks; 32 MB in low-resource mode; the standalone chunker utility defaults to 20 MB)
      │
      ▼
 Blake3 Plaintext Hash (ci.original_hash)
@@ -136,7 +140,7 @@ Zstandard Compression (level 3) -- auto-bypassed for incompressible media
      │
      ▼
 OpenSSL 3 AES-256-GCM Encryption
-  ├── Key Derivation: Argon2id / PBKDF2 with dual-salt fallback
+  ├── Key Derivation: Scrypt (N=2^17, r=8, p=1) from the vault password, fresh random 16-byte salt per chunk
   ├── Random 12-byte Nonce per chunk
   └── 16-byte Authentication Tag
      │
@@ -147,11 +151,8 @@ Blake3 Ciphertext Hash (ci.hash)
 Telegram Document Upload (via TDLib MTProto, replying to FileMetadata)
 ```
 
-### Dual-Salt Backward Compatibility
-To guarantee that files uploaded by different versions and configurations decrypt seamlessly:
-1. First attempt: Standard 16-byte random salt stored in the chunk payload header.
-2. Fallback attempt: Deterministic channel salt (`"televault" + channel_id`).
-3. Verification: Decrypted plaintext is verified against `original_hash` using Blake3 to immediately detect password or KDF mismatch.
+### Backward-Compatible Decryption
+Chunks written by the current version carry their random salt in the chunk header, and the key is derived from that salt. Two older forms remain readable: chunks encrypted under a key derived from the deterministic channel salt (`"televault" + channel_id`), and the legacy 28-byte format `[nonce][ciphertext][tag]`. Decryption tries the header salt first, then the channel salt, then the legacy form — all with Scrypt. There is no KDF negotiation and no second KDF: Argon2id and PBKDF2 are not used by TeleVault in production.
 
 ---
 

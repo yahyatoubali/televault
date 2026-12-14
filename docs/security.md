@@ -1,6 +1,6 @@
 # Security Protocol
 
-TeleVault operates on a strict **zero-trust model**: plaintext data and encryption keys never leave your device. Telegram's servers only ever receive authenticated, compressed ciphertext chunks.
+**File contents are encrypted on your machine before upload: each chunk is compressed with Zstandard, then encrypted with AES-256-GCM (OpenSSL) using a key derived from your vault password with Scrypt (N=131072, r=8, p=1) and a fresh random salt per chunk.** Your password and your encryption keys never leave your machine, and Telegram never receives your file contents in plaintext. What Telegram — and anyone who can read your storage channel — *can* see is the vault's metadata: file names, sizes, timestamps, snapshot file paths, and the Blake3 hashes of both the ciphertext and the original plaintext, all stored as readable JSON in the channel's index and metadata messages. A channel reader can therefore list what you store and confirm whether a specific known file is in your vault, but cannot read any file's contents. Keeping your storage channel private is part of the security model, not an optional extra.
 
 ---
 
@@ -27,7 +27,7 @@ TeleVault operates on a strict **zero-trust model**: plaintext data and encrypti
        ▼
 ┌────────────────────────────────────────┐
 │ OpenSSL 3 AES-256-GCM Encryption       │
-│ • Key: 256-bit Argon2id / PBKDF2       │
+│ • Key: 256-bit, Scrypt-derived (N=2^17, r=8, p=1) │
 │ • Nonce: 12-byte cryptographic random  │
 │ • Tag: 16-byte authentication tag      │
 │ • Header: 44 bytes prepended           │
@@ -52,7 +52,7 @@ TeleVault operates on a strict **zero-trust model**: plaintext data and encrypti
 | **Symmetric Cipher** | OpenSSL 3 `EVP_CIPHER_CTX` | AES-256-GCM (Galois/Counter Mode) |
 | **Authentication Tag** | GCM GMAC | 128-bit (16 bytes) tag verified during decryption |
 | **Nonce / IV** | OpenSSL `RAND_bytes` | 96-bit (12 bytes) unique random per chunk |
-| **Key Derivation** | Argon2id & PBKDF2-HMAC-SHA256 | Dual-salt backward compatibility |
+| **Key Derivation** | Scrypt (OpenSSL `EVP_PBE_scrypt`) | N=131072 (2^17), r=8, p=1, maxmem 256 MiB; 16-byte random salt per chunk, stored in the chunk header |
 | **Cryptographic Hash** | Multithreaded Blake3 | 256-bit (32 bytes / 64 hex characters) |
 | **Compression** | `libzstd` | Streaming Zstandard Level 3 with content size hints |
 
@@ -76,13 +76,9 @@ During download:
 
 ---
 
-## Dual-Salt Backward Compatibility
+## Backward-Compatible Decryption
 
-TeleVault guarantees decryption across client versions:
-
-1. **Header Salt (Primary)**: The random 16-byte salt embedded in the chunk header.
-2. **Channel Deterministic Salt (Fallback)**: For legacy chunks, derived from `"televault" + channel_id`.
-3. **Blake3 Integrity Verification**: The decrypted chunk is hashed with Blake3 and checked against `original_hash`. If the hash does not match, TeleVault retries with the fallback derivation before returning an error, preventing data loss across upgrades.
+Chunks written by the current version carry their random salt in the chunk header, and the key is derived from that salt. Two older forms remain readable: chunks encrypted under a key derived from the deterministic channel salt (`"televault" + channel_id`), and the legacy 28-byte format `[nonce][ciphertext][tag]`. Decryption tries the header salt first, then the channel salt, then the legacy form — all with Scrypt. There is no KDF negotiation and no second KDF: Argon2id and PBKDF2 are not used by TeleVault in production.
 
 ---
 
@@ -91,4 +87,4 @@ TeleVault guarantees decryption across client versions:
 In the C++23 native core:
 - **EVP RAII Wrappers**: `EVP_CIPHER_CTX` pointers are managed via custom unique pointers with automatic `EVP_CIPHER_CTX_free` cleanup, preventing memory leaks on exceptions or cancellations.
 - **Zero Raw Pointers in Public API**: All memory buffers use `std::vector<uint8_t>` or `std::span<const uint8_t>`.
-- **Sensitive Memory Scrubbing**: Key buffers and derived salts are scrubbed with `OPENSSL_cleanse` upon completion of cryptographic routines.
+- **Sensitive Memory**: Passwords and keys are held in memory only for the lifetime of the objects that use them; TeleVault does not currently scrub key memory on destruction.
