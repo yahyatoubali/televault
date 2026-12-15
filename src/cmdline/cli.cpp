@@ -1090,7 +1090,7 @@ complete -c tvt -n "__fish_seen_subcommand_from ls" -s w -l wide -d "Disable tru
                                     std::format("tvt_prev_{}_", meta->id));
         if (!t) {
             print_error("Failed to create temp file for preview");
-            return;
+            return 1;
         }
         auto tmp = t->path;
         t->stream.write(reinterpret_cast<const char*>(chunk0_data->data()),
