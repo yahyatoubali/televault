@@ -50,7 +50,7 @@ jobs:
             runner: ubuntu-24.04
           - os: darwin
             compiler: clang++
-            runner: macos-14
+            runner: macos-15
 
     steps:
       - name: Checkout Code
