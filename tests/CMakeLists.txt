@@ -105,7 +105,7 @@ if(TV_BUILD_TDLIB)
 endif()
 # F-11: ShareServer suite — needs F-13(a)'s FakeTransport, so it
 # registers only where the seam is present.
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/fake_transport.hpp)
+if(TV_BUILD_WEBDAV AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/fake_transport.hpp)
     add_executable(test_share_server test_share_server.cpp)
     target_include_directories(test_share_server PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(test_share_server PRIVATE tv_app tv_core GTest::gtest_main pthread)
