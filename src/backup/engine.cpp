@@ -213,7 +213,7 @@ public:
                 sf.incremental = incremental && unchanged;
                 try {
                     auto ftime = std::filesystem::last_write_time(file_path);
-                    sf.modified_at = std::chrono::system_clock::time_point(
+                    sf.modified_at = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
                         ftime - std::filesystem::file_time_type::clock::now() +
                         std::chrono::system_clock::now());
                 } catch (...) {
