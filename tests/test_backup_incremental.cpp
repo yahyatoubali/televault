@@ -136,7 +136,7 @@ TEST_F(BackupIncremental, SameSizeContentChangeIsReuploaded) {
     EXPECT_FALSE(changed->incremental);
     EXPECT_EQ(changed->hash, tv::hash_file((src / "change.txt").string()));
     auto ftime = fs::last_write_time(src / "change.txt");
-    auto expected_mtime = std::chrono::system_clock::time_point(
+    auto expected_mtime = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
         ftime - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
     auto drift = std::chrono::duration_cast<std::chrono::seconds>(
         changed->modified_at - expected_mtime).count();
