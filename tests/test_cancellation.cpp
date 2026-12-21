@@ -110,6 +110,24 @@ struct CancelFixture {
     }
 };
 
+// The promptness bound for every case in this suite is
+// kPromptAbort (10 s), and the property it protects is the
+// same in each: when the shutdown flag sets, a blocked send
+// ABORTS — it does not wait out the thing it is blocked on.
+// The counterfactuals are one to two orders of magnitude
+// above the bound: the client's query deadline is 120 s
+// (client.cpp's send_query_sync), a dropped query otherwise
+// hangs indefinitely, and the FLOOD_WAIT case's backoff is
+// 30 s. The mechanism's design latency is one 250 ms poll
+// cycle of the wait loop; the worst abort latency observed
+// under CI-class load was 2.125 s (Dec 2026 diagnosis), so
+// 10 s carries ~5x headroom over evidence while standing
+// 12x below the 120 s counterfactual (3x below the 30 s
+// backoff). The previous 2 s bound was ~8 poll cycles and
+// tripped on scheduling delay alone, testing the runner's
+// load rather than the abort.
+constexpr std::chrono::seconds kPromptAbort{10};
+
 struct SendRun {
     std::atomic<bool> finished{false};
     std::atomic<int64_t> result{-1};
@@ -149,7 +167,7 @@ TEST_F(Cancellation, DroppedQueryAbortsOnShutdown) {
     run.start(fx.client.get());
     std::this_thread::sleep_for(std::chrono::seconds(1));
     ASSERT_FALSE(run.finished.load()) << "dead query should block send_text in B1";
-    run.release_and_join(std::chrono::seconds(2));
+    run.release_and_join(kPromptAbort);
     EXPECT_EQ(run.result.load(), 0);
 }
 
@@ -172,7 +190,7 @@ TEST_F(Cancellation, UnconfirmedSendAbortsOnShutdown) {
     run.start(fx.client.get());
     std::this_thread::sleep_for(std::chrono::milliseconds(1500));
     ASSERT_FALSE(run.finished.load()) << "unconfirmed send should block in B2";
-    run.release_and_join(std::chrono::seconds(2));
+    run.release_and_join(kPromptAbort);
 }
 
 // (iii) Heartbeat: dropped query, no flag — a waiting line naming
@@ -194,7 +212,7 @@ TEST_F(Cancellation, HeartbeatNamesOperationDuringStall) {
     run.start(fx.client.get());
     std::this_thread::sleep_for(std::chrono::seconds(12));
     EXPECT_FALSE(run.finished.load());
-    run.release_and_join(std::chrono::seconds(2));
+    run.release_and_join(kPromptAbort);
 
     spdlog::set_default_logger(previous);
     const std::string captured = oss.str();
@@ -213,7 +231,7 @@ TEST_F(Cancellation, PreSetFlagStartsNoWork) {
     int64_t rc = fx.client->send_text(CHAT, "f23 payload", 0);
     auto dt = std::chrono::steady_clock::now() - t0;
     EXPECT_EQ(rc, 0);
-    EXPECT_LT(dt, std::chrono::seconds(2));
+    EXPECT_LT(dt, kPromptAbort);  // guards 'waited anyway'; the property is carried by rc/send_count below
     EXPECT_EQ(fx.send_count(), 0) << "a query was sent despite the pre-set flag";
 }
 
@@ -233,7 +251,7 @@ TEST_F(Cancellation, FloodWaitBackoffAbortsOnShutdown) {
     run.start(fx.client.get());
     std::this_thread::sleep_for(std::chrono::milliseconds(1500));
     ASSERT_FALSE(run.finished.load()) << "should be inside the FLOOD_WAIT backoff";
-    run.release_and_join(std::chrono::seconds(3));
+    run.release_and_join(kPromptAbort);  // 10 s < the 30 s backoff it must not sleep out
     EXPECT_EQ(run.result.load(), 0);
     EXPECT_EQ(fx.send_count(), 1) << "the operation retried after interruption";
 }

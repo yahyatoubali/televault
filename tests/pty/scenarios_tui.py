@@ -149,6 +149,43 @@ class Tui:
             f"--- raw tail ---\n{bytes(self.session.output[-2000:])!r}"
         )
 
+    def wait_text(self, needle, timeout=15):
+        """Poll until `needle` renders on the screen model, up to
+        `timeout` seconds; return True if it rendered. The remedy
+        form for assertions that used to read the screen once,
+        immediately after an expect on a DIFFERENT element: the
+        expect proves its own needle painted, not the whole frame,
+        so under load a sibling cell (a column header, a filename)
+        could still be in flight at the read — the s01/s06 flake
+        class (QA diagnoses, Dec 2026). The bound is the file's
+        standing presence bound (expect_screen's default): the
+        demo's frames land in well under a second unloaded, and
+        15 s is >10x the worst paint latency observed in the
+        loaded battery, while a genuinely absent string still
+        fails — at the bound, with the scenario's own message."""
+        deadline = time.monotonic() + timeout
+        while True:
+            if needle in self.screen.text():
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            self.pump(0.2)
+
+    def wait_text_absent(self, needle, timeout=15):
+        """Poll until `needle` is no longer rendered, up to
+        `timeout` seconds; return True if it cleared. The absence
+        form of wait_text: a completed state change (the items
+        count already moved) can leave the old cell painted for a
+        few frames under load — s06's 'purged file still rendered'.
+        A name that genuinely stays rendered fails at the bound."""
+        deadline = time.monotonic() + timeout
+        while True:
+            if needle not in self.screen.text():
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            self.pump(0.2)
+
     def send(self, data):
         self.session.send(data)
 
@@ -188,6 +225,26 @@ class Tui:
         x, y = pos[0] + 1, pos[1] + 1  # SGR coords are 1-based
         self.send(f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
 
+    def click_when_rendered(self, needle, timeout=15):
+        """Poll the screen model until `needle` is findable, then
+        click it. click() reads the model once after a fixed
+        0.3 s settle; when the target is painted by a preceding
+        transition (a view switch, a modal's first frame), that
+        single read can land mid-paint — the same genus as
+        wait_text (remedy battery: s06's click on the re-trashed
+        row failed 'not on screen' after wait_text had already
+        seen the name elsewhere on the grid). A target that
+        never renders still fails, at the bound."""
+        deadline = time.monotonic() + timeout
+        while True:
+            if self.screen.find(needle):
+                self.click(needle)
+                return
+            if time.monotonic() >= deadline:
+                raise PtyFailure(
+                    f"cannot click {needle!r}: not on screen.\n{self.screen.text()}")
+            self.pump(0.2)
+
     def quit(self):
         self.send("q")
         time.sleep(0.3)
@@ -196,6 +253,24 @@ class Tui:
     def selected_name(self):
         m = re.search(r"File Inspector:\s+(\S+)", self.screen.text())
         return m.group(1) if m else None
+
+    def wait_selected_name(self, timeout=15):
+        """Poll selected_name() until the inspector's name renders,
+        up to `timeout` seconds. The expect on 'File Inspector:'
+        proves the label painted; the name follows it on the same
+        line but is still a separate set of cells that can be in
+        flight at the read — the same single-read genus as
+        wait_text (census correction, remedy battery: s09's
+        sibling-cell check tripped after being classified
+        covered). Returns the name, or None at the bound."""
+        deadline = time.monotonic() + timeout
+        while True:
+            name = self.selected_name()
+            if name:
+                return name
+            if time.monotonic() >= deadline:
+                return None
+            self.pump(0.2)
 
 
 def check(cond, msg):
@@ -208,14 +283,14 @@ def check(cond, msg):
 def s01_name_column(binary):
     t = Tui(binary, rows=24, cols=80)
     t.expect_screen("[5/5 items]")
-    check("Name" in t.screen.text(), "Name header missing at 80x24")
-    check("quarterly_finan" in t.screen.text(),
+    check(t.wait_text("Name"), "Name header missing at 80x24")
+    check(t.wait_text("quarterly_finan"),
           f"file name not visible at 80x24:\n{t.screen.text()}")
     t.quit()
     t2 = Tui(binary, rows=40, cols=120)
     t2.expect_screen("[5/5 items]")
-    check("Modified" in t2.screen.text(), "Modified column missing at 120x40")
-    check("quarterly_financial_report.pdf" in t2.screen.text(),
+    check(t2.wait_text("Modified"), "Modified column missing at 120x40")
+    check(t2.wait_text("quarterly_financial_report.pdf"),
           "full file name not visible at 120x40")
     t2.quit()
 
@@ -234,7 +309,7 @@ def s02_auth_buttons(binary):
     # F-22 property, that the button is live in the event tree.
     # Enter on Submit/QR would also start a real login attempt,
     # which this scenario must not do.)
-    t.click("Explore in Demo")
+    t.click_when_rendered("Explore in Demo")
     t.expect_screen("[5/5 items]")
     t.quit()
 
@@ -259,7 +334,13 @@ def type_verified(t, s):
     # item-3 gate runs (F-28 discrimination, 13 Dec).
     start = len(t.session.output)
     t.send(s[:6])
-    deadline = time.monotonic() + 3.0
+    # Echo bound 15 s (was 3 s): the property tested is liveness —
+    # the echo arrives at all — not latency; no graded claim rests
+    # on input echo speed. A dead input (the F-28 defect) echoes
+    # never, so it fails at any bound; a live input on a loaded
+    # runner can take seconds to be scheduled, and 3 s produced
+    # false 'never echoed' failures in the Dec 2026 battery.
+    deadline = time.monotonic() + 15.0
     while time.monotonic() < deadline:
         if head in bytes(t.session.output[start:]):
             break
@@ -355,7 +436,7 @@ def s04_upload(binary):
     t.expect_screen("Upload & Encrypt")
     t.pump(0.6)
     type_verified(t, p2)
-    t.click("Start Upload")
+    t.click_when_rendered("Start Upload")
     t.expect_screen("[7/7 items]", timeout=20)
     t.quit()
 
@@ -371,7 +452,7 @@ def type_verified_new_output(t, s):
     mark = len(t.session.output)
     head = s[:6].encode()
     t.send(s[:6])
-    deadline = time.monotonic() + 3.0
+    deadline = time.monotonic() + 15.0  # echo bound: see type_verified
     while time.monotonic() < deadline:
         if head in bytes(t.session.output[mark:]):
             break
@@ -427,7 +508,7 @@ def s04b_upload_reopen(binary):
     t.pump(0.6)
     mark = len(t.session.output)
     t.send("zzmark")
-    deadline = time.monotonic() + 3.0
+    deadline = time.monotonic() + 15.0  # echo bound: see type_verified
     while time.monotonic() < deadline:
         if b"zzmark" in bytes(t.session.output[mark:]):
             break
@@ -442,7 +523,7 @@ def s05_download(binary):
     t = Tui(binary)
     t.expect_screen("[5/5 items]")
     t.expect_screen("File Inspector:")
-    name = t.selected_name()
+    name = t.wait_selected_name()
     check(name, "no selected file in the inspector")
     t.send("d")
     t.expect_screen("Download & Decrypt")
@@ -461,7 +542,7 @@ def s06_trash_lifecycle(binary):
     t = Tui(binary)
     t.expect_screen("[5/5 items]")
     t.expect_screen("File Inspector:")
-    name = t.selected_name()
+    name = t.wait_selected_name()
     check(name, "no selected file in the inspector")
     # Trash it (demo semantics: flagged, not erased; count stays
     # [5/5]). Confirm is activated by verified keyboard route
@@ -482,13 +563,13 @@ def s06_trash_lifecycle(binary):
     t.expect_screen("[5/5 items]")
     t.send("2")
     t.pump(0.6)
-    check(name in t.screen.text(), f"trashed file {name} not listed in Trash view")
+    check(t.wait_text(name), f"trashed file {name} not listed in Trash view")
     # Restore from the Trash view.
     t.send("r")
     t.pump(0.6)
     t.send("1")
     t.pump(0.6)
-    check(name in t.screen.text(), f"restored file {name} not back in Files view")
+    check(t.wait_text(name), f"restored file {name} not back in Files view")
     # Trash it again from the Files view...
     t.send("x")
     t.expect_screen("Move to Trash")
@@ -497,14 +578,14 @@ def s06_trash_lifecycle(binary):
     # ...then purge permanently from the Trash view (erase -> [4/4]).
     t.send("2")
     t.pump(0.6)
-    check(name in t.screen.text(), f"re-trashed file {name} not listed in Trash view")
-    t.click(name)  # ensure the row is the selected one before 'x'
+    check(t.wait_text(name), f"re-trashed file {name} not listed in Trash view")
+    t.click_when_rendered(name)  # ensure the row is the selected one before 'x'
     t.pump(0.3)
     t.send("x")
     t.expect_screen("Permanently delete")
     activate_button_verified(t, "Confirm")
     t.expect_screen("[4/4 items]")
-    check(name not in t.screen.text(), f"purged file {name} still rendered")
+    check(t.wait_text_absent(name), f"purged file {name} still rendered")
     t.quit()
 
 
@@ -512,7 +593,7 @@ def s08b_resize_during_transfer(binary):
     t = Tui(binary)
     t.expect_screen("[5/5 items]")
     t.expect_screen("File Inspector:")
-    name = t.selected_name()
+    name = t.wait_selected_name()
     check(name, "no selected file in the inspector")
     t.send("d")
     t.expect_screen("Download & Decrypt")
@@ -532,7 +613,7 @@ def s08b_resize_during_transfer(binary):
 def s09_boundary_40x10(binary):
     t = Tui(binary, rows=10, cols=40)
     t.expect_screen("Terminal too small")
-    check("48x12" in t.screen.text(), "guard text does not state 48x12")
+    check(t.wait_text("48x12"), "guard text does not state 48x12")
     rc = t.quit()
     check(rc in (0, None), f"exit after guard quit: {rc}")
 
@@ -590,7 +671,17 @@ def s11_invalid_path(binary):
     # or the failure is an attributed F-29 traversal stall.
     tabs_to_button_verified(t, "Start Upload")
     t.send("\r")
-    t.pump(2.5)
+    # Observation window 6 s (was 2.5 s): this is a non-arrival
+    # assertion — "Upload complete" must NOT appear — so it keeps
+    # the fixed-window form by design (a poll-until-absent would
+    # pass early and blind the check). The window's property: it
+    # must exceed the broken build's worst-case time for the
+    # worker to complete and paint under load (near-instant in
+    # the gate runs; the Dec 2026 battery showed multi-second
+    # load inflation of every render latency), while on the
+    # fixed build the completion can never paint at any window
+    # length — the handler rejects before the worker starts.
+    t.pump(6.0)
     # Outcome form (the handler's "not a regular file" status text
     # is not reliably captured by the screen model — the same
     # status-capture limitation recorded for s06): F-25's behaviour
