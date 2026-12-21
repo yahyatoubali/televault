@@ -178,6 +178,7 @@ endif()
 # F-22 regression scenarios (PTY, demo mode, on the F-13c driver).
 # The driver (pty_harness.py) lands with F-13b/c; these registrations
 # take effect where both are present.
+if(TV_BUILD_TUI)
 foreach(scen s01_name_column s02_auth_buttons s04_upload s04b_upload_reopen
              s05_download s06_trash_lifecycle s08b_resize_during_transfer
              s09_boundary_40x10 s11_invalid_path)
@@ -185,3 +186,4 @@ foreach(scen s01_name_column s02_auth_buttons s04_upload s04b_upload_reopen
         COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/pty/scenarios_tui.py ${scen}
                 $<TARGET_FILE:televault>)
 endforeach()
+endif()
