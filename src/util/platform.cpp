@@ -83,7 +83,7 @@ std::optional<std::string> read_secret_line(std::string_view prompt) {
     if (tty && ::tcgetattr(STDIN_FILENO, &saved) == 0) {
         termios noecho = saved;
         noecho.c_lflag &= ~static_cast<tcflag_t>(ECHO); // keep ICANON: line editing still works
-        echo_off = ::tcsetattr(STDIN_FILENO, TCSAFLUSH, &noecho) == 0;
+        echo_off = ::tcsetattr(STDIN_FILENO, TCSADRAIN, &noecho) == 0;
     }
     // RAII: the saved termios is restored on every exit path, including
     // EOF and stream failure — a user's terminal must never be left
@@ -92,7 +92,7 @@ std::optional<std::string> read_secret_line(std::string_view prompt) {
         bool active;
         const termios* saved;
         ~EchoGuard() {
-            if (active) ::tcsetattr(STDIN_FILENO, TCSAFLUSH, saved);
+            if (active) ::tcsetattr(STDIN_FILENO, TCSADRAIN, saved);
         }
     } guard{echo_off, &saved};
 #else
