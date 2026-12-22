@@ -13,8 +13,15 @@
 #include <regex>
 #include <filesystem>
 #include <algorithm>
+#include <vector>
 #include <iomanip>
 #include <sstream>
+#ifndef _WIN32
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#endif
 
 namespace beast = boost::beast;
 namespace http = beast::http;
@@ -207,21 +214,15 @@ public:
         // F-11 suite — the first non-blocking start/stop exercise of
         // this server; the CLI's blocking path exits via SIGINT and
         // never hit it). The woken iteration sees running_ == false
-        // and exits; the dummy connection's read fails immediately.
-        try {
-            const std::string wake_host =
-                (opts_.host == "0.0.0.0" || opts_.host.empty()) ? "127.0.0.1" : opts_.host;
-            tcp::socket wake(ioc_);
-            wake.connect(tcp::endpoint{net::ip::make_address(wake_host), opts_.port});
-            wake.close();
-        } catch (...) {
-        }
-
-        beast::error_code ec;
-        if (acceptor_) {
-            acceptor_->close(ec);
-        }
-        ioc_.stop();
+        // and performs the socket shutdown on the accept thread
+        // itself (see run_loop/shutdown_sockets), then exits.
+        //
+        // Finding 2, shape (b): the wake-up is a RAW socket that never
+        // registers with the io_context. The previous form constructed
+        // a tcp::socket on ioc_ from this (non-accept) thread — a
+        // reactor registration racing the accept thread's own reactor
+        // work, one arm of the teardown heap corruption.
+        wake_accept_loop();
 
         if (thread_ && thread_->joinable()) {
             thread_->join();
@@ -230,11 +231,74 @@ public:
 
         // Drain detached connection handlers before returning, so the
         // Impl (destroyed after stop()) is never freed under a live
-        // handler. Bounded: a handler stuck on a dead peer must not
-        // hang shutdown forever.
-        for (int i = 0; i < 2000 && active_handlers_.load() > 0; ++i) {
+        // handler.
+        //
+        // Finding 2, shape (c): this wait is UNBOUNDED — the previous
+        // 2 s bound let ~Impl proceed under a live handler, the other
+        // arm of the corruption. The bound is safe to remove because
+        // the accept thread's shutdown path has force-closed every
+        // live handler socket before the join above returned: a
+        // handler blocked in socket I/O has already errored out; a
+        // handler inside a vault read finishes that ONE read (the
+        // Telegram client's waits are finite — 10-300 s by call site
+        // in src/telegram/client.cpp — and serve_file_content writes
+        // to the socket after every read), so its next write fails on
+        // the closed socket and it exits. No handler path loops
+        // without reaching a socket operation, and the PIN-throttle
+        // mutex is never held across I/O. Every handler therefore
+        // terminates, and this wait ends.
+        while (active_handlers_.load() > 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
+    }
+
+    // Raw-socket wake-up for the blocking accept(): connects to the
+    // listener and closes, constructing no Asio object, so nothing
+    // registers with the io_context from the calling thread.
+    void wake_accept_loop() {
+        const std::string wake_host =
+            (opts_.host == "0.0.0.0" || opts_.host.empty()) ? "127.0.0.1" : opts_.host;
+#ifndef _WIN32
+        const bool v6 = wake_host.find(':') != std::string::npos;
+        const int fd = ::socket(v6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) return;
+        if (v6) {
+            sockaddr_in6 addr{};
+            addr.sin6_family = AF_INET6;
+            addr.sin6_port = htons(opts_.port);
+            if (::inet_pton(AF_INET6, wake_host.c_str(), &addr.sin6_addr) == 1) {
+                (void)::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+            }
+        } else {
+            sockaddr_in addr{};
+            addr.sin_family = AF_INET;
+            addr.sin_port = htons(opts_.port);
+            if (::inet_pton(AF_INET, wake_host.c_str(), &addr.sin_addr) == 1) {
+                (void)::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+            }
+        }
+        ::close(fd);
+#else
+        const bool v6 = wake_host.find(':') != std::string::npos;
+        const SOCKET fd = ::socket(v6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0);
+        if (fd == INVALID_SOCKET) return;
+        if (v6) {
+            sockaddr_in6 addr{};
+            addr.sin6_family = AF_INET6;
+            addr.sin6_port = htons(opts_.port);
+            if (::InetPtonA(AF_INET6, wake_host.c_str(), &addr.sin6_addr) == 1) {
+                (void)::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+            }
+        } else {
+            sockaddr_in addr{};
+            addr.sin_family = AF_INET;
+            addr.sin_port = htons(opts_.port);
+            if (::InetPtonA(AF_INET, wake_host.c_str(), &addr.sin_addr) == 1) {
+                (void)::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+            }
+        }
+        ::closesocket(fd);
+#endif
     }
 
     [[nodiscard]] std::string share_url() const {
@@ -244,6 +308,11 @@ public:
 
     void run_loop() {
         while (running_) {
+            // Finding 2, shape (b): finished handlers never close
+            // their own sockets; they queue them in retire_ and this
+            // loop — the accept thread, the only thread that touches
+            // reactor lifecycle — closes them.
+            drain_retirements();
             tcp::socket socket{ioc_};
             beast::error_code ec;
             acceptor_->accept(socket, ec);
@@ -251,12 +320,72 @@ public:
                 if (ec == net::error::operation_aborted) break;
                 continue;
             }
+            if (!running_) break; // the wake-up connection: not served
 
-            std::thread([this, s = std::move(socket)]() mutable {
-                handle_connection(std::move(s));
+            auto shared = std::make_shared<tcp::socket>(std::move(socket));
+            {
+                std::lock_guard lock(sockets_mu_);
+                live_sockets_.push_back(shared);
+            }
+            std::thread([this, s = std::move(shared)]() mutable {
+                handle_connection(s);
             }).detach();
         }
+        shutdown_sockets();
     }
+
+    // Accept thread only: close every socket the handlers have
+    // retired, and drop it from the live set.
+    void drain_retirements() {
+        std::vector<std::shared_ptr<tcp::socket>> done;
+        {
+            std::lock_guard lock(sockets_mu_);
+            done.swap(retire_);
+            for (const auto& sp : done) {
+                auto it = std::find(live_sockets_.begin(), live_sockets_.end(), sp);
+                if (it != live_sockets_.end()) live_sockets_.erase(it);
+            }
+        }
+        beast::error_code ec;
+        for (const auto& sp : done) {
+            sp->shutdown(tcp::socket::shutdown_both, ec);
+            sp->close(ec);
+        }
+    }
+
+    // Accept thread only, as run_loop exits (Finding 2, shapes b+c):
+    // the acceptor is closed by the thread that owns it, retirements
+    // are drained, and every live handler socket is force-closed
+    // HERE — which is what makes stop()'s unbounded drain wait safe:
+    // each handler's pending or next socket operation errors out, so
+    // every handler terminates and the wait ends.
+    void shutdown_sockets() {
+        beast::error_code ec;
+        if (acceptor_) {
+            acceptor_->close(ec);
+        }
+        drain_retirements();
+        std::vector<std::shared_ptr<tcp::socket>> live;
+        {
+            std::lock_guard lock(sockets_mu_);
+            live.swap(live_sockets_);
+        }
+        for (const auto& sp : live) {
+            sp->shutdown(tcp::socket::shutdown_both, ec);
+            sp->close(ec);
+        }
+    }
+
+    // Finding 2, shape (b): handler sockets are held as shared_ptrs
+    // in these accept-thread-managed lists. A handler queues its
+    // finished socket in retire_ (RetireGuard) instead of closing or
+    // destroying it on its own thread; only the accept thread closes
+    // sockets. A socket retired after the accept loop's final drain
+    // is destroyed — already closed or peer-dead — at ~Impl, when no
+    // other thread is alive.
+    std::mutex sockets_mu_;
+    std::vector<std::shared_ptr<tcp::socket>> live_sockets_;
+    std::vector<std::shared_ptr<tcp::socket>> retire_;
 
     // Detached per-connection threads capture this Impl; stop() must
     // not let the Impl be destroyed under a live handler (found by
@@ -270,8 +399,28 @@ public:
         ~HandlerGuard() { n.fetch_sub(1); }
     };
 
-    void handle_connection(tcp::socket socket) {
+    // Finding 2, shape (b): on handler exit the socket is queued for
+    // the accept thread to close — never closed or destroyed here.
+    // Declared after HandlerGuard in handle_connection, so it is
+    // destroyed BEFORE the count drops: active_handlers_ == 0 implies
+    // every finished socket is already retired or force-closed.
+    struct RetireGuard {
+        std::mutex& mu;
+        std::vector<std::shared_ptr<tcp::socket>>& retire;
+        std::shared_ptr<tcp::socket> socket;
+        RetireGuard(std::mutex& m, std::vector<std::shared_ptr<tcp::socket>>& r,
+                    std::shared_ptr<tcp::socket> s)
+            : mu(m), retire(r), socket(std::move(s)) {}
+        ~RetireGuard() {
+            std::lock_guard lock(mu);
+            retire.push_back(std::move(socket));
+        }
+    };
+
+    void handle_connection(std::shared_ptr<tcp::socket> shared_socket) {
         HandlerGuard guard(active_handlers_);
+        RetireGuard retire(sockets_mu_, retire_, shared_socket);
+        tcp::socket& socket = *shared_socket;
         beast::error_code ec;
         beast::flat_buffer buffer;
         http::request<http::string_body> req;
