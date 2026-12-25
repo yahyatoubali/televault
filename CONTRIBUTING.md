@@ -1,13 +1,13 @@
 # Contributing to TeleVault
 
-Thanks for your interest in contributing! This guide covers the C++23 version on the `needspeed` branch.
+Thanks for your interest in contributing! This guide covers the C++23 version on the `main` branch.
 
 ## Quick Start
 
 ```bash
 git clone https://github.com/YahyaToubali/televault.git
 cd televault
-git checkout dev
+git checkout main
 
 # Install dependencies (Ubuntu 24.04)
 sudo apt install cmake g++-14 clang++-18 libtd-dev libssl-dev \
@@ -76,7 +76,7 @@ Follow conventional commits:
 
 ## Pull Requests
 
-1. Branch from `dev`
+1. Branch from `main`
 2. Keep changes focused — one feature/fix per PR
 3. Add tests for new functionality
 4. Ensure all tests pass
