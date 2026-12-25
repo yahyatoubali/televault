@@ -20,6 +20,19 @@ FetchContent_Declare(
 )
 
 # ── Tdlib (optional, requires compilation) ────────────────────────────
+# F-1 Route A: a system TDLib cannot be patched by CMake, and an
+# unpatched 1.8.0 aborts on OpenSSL 3's KTLS probe at login. Release
+# builds therefore refuse an unpatched system TDLib unless the user
+# explicitly attests it (TV_SYSTEM_TDLIB_KTLS_OK) or forces the
+# fetched, patched copy (CMAKE_DISABLE_FIND_PACKAGE_Td=ON).
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    set(_tv_require_patched_default ON)
+else()
+    set(_tv_require_patched_default OFF)
+endif()
+option(TV_REQUIRE_PATCHED_TDLIB "Fail configure on an unpatched system TDLib (F-1)" ${_tv_require_patched_default})
+option(TV_SYSTEM_TDLIB_KTLS_OK "Attest that the system TDLib is KTLS-safe (patched or newer) (F-1)" OFF)
+
 if(TV_BUILD_TDLIB)
     find_package(Td QUIET)
     if(NOT Td_FOUND)
@@ -28,9 +41,28 @@ if(TV_BUILD_TDLIB)
             tdlib
             GIT_REPOSITORY https://github.com/tdlib/td.git
             GIT_TAG v1.8.0
+            PATCH_COMMAND ${CMAKE_COMMAND}
+                -D PATCH_FILE=${CMAKE_SOURCE_DIR}/cmake/patches/tdlib-1.8.0-ktls-bio.patch
+                -D TARGET_DIR=<SOURCE_DIR>
+                -P ${CMAKE_SOURCE_DIR}/cmake/ApplyTdlibPatch.cmake
         )
     else()
         message(STATUS "Found tdlib: ${Td_DIR}")
+        if(NOT TV_SYSTEM_TDLIB_KTLS_OK)
+            if(TV_REQUIRE_PATCHED_TDLIB)
+                message(FATAL_ERROR
+                    "System TDLib found at ${Td_DIR}, but its KTLS state is unknown and an "
+                    "unpatched TDLib 1.8.0 aborts on OpenSSL 3 at login (F-1). Either attest "
+                    "that this TDLib is patched/newer with -DTV_SYSTEM_TDLIB_KTLS_OK=ON, or "
+                    "force the fetched, patched copy with -DCMAKE_DISABLE_FIND_PACKAGE_Td=ON, "
+                    "or relax this with -DTV_REQUIRE_PATCHED_TDLIB=OFF.")
+            else()
+                message(WARNING
+                    "System TDLib found at ${Td_DIR}; its KTLS state is unknown — an unpatched "
+                    "TDLib 1.8.0 aborts on OpenSSL 3 at login (F-1). The fetched copy is patched "
+                    "automatically; a system copy is not.")
+            endif()
+        endif()
     endif()
 endif()
 

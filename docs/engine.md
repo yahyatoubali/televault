@@ -40,7 +40,7 @@ The pinned message in the channel is **strictly reserved** for the primary `Vaul
 Local File
     │
     ▼
-Chunking (100 MB default; 32 MB low-resource)
+Chunking (push uses 256 MB chunks; 32 MB in low-resource mode; the standalone chunker utility defaults to 20 MB)
     │
     ▼
 Compute Blake3 Plaintext Hash (ci.original_hash)
@@ -49,7 +49,7 @@ Compute Blake3 Plaintext Hash (ci.original_hash)
 Zstandard Compression (level 3) -- auto-bypassed for media files
     │
     ▼
-AES-256-GCM Encryption (Argon2id / PBKDF2 derived key, random nonce)
+AES-256-GCM Encryption (Scrypt-derived key, N=2^17, r=8, p=1, per-chunk random salt, random nonce)
     │
     ▼
 Compute Blake3 Ciphertext Hash (ci.hash)

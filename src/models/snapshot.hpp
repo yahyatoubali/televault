@@ -234,7 +234,10 @@ struct RetentionPolicy {
     int keep_monthly{6};
     bool keep_all{false};
 
-    // Aliases for backward compatibility
+    // Deprecated for read: aliases retained only for JSON backward
+    // compatibility. Retention decisions read keep_daily,
+    // keep_weekly and keep_monthly only; from_json/to_json keep the
+    // aliases synchronised with those fields.
     int daily{7};
     int weekly{4};
     int monthly{6};

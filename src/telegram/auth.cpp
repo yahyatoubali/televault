@@ -60,10 +60,14 @@ void AuthFlow::logout() {
     client_.logout();
     state_ = State::Idle;
 
-    // Clear saved credentials
+    // Clear saved credentials (F-5 hardening: api_id/api_hash too, not
+    // just the phone — a caller of logout() alone must not leave the
+    // credentials in config.json's telegram block)
     auto& cfg = ConfigManager::instance();
     auto config = cfg.get();
     config.telegram.phone.clear();
+    config.telegram.api_id = 0;
+    config.telegram.api_hash.clear();
     cfg.set(config);
     cfg.save();
 

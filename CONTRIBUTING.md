@@ -13,7 +13,9 @@ git checkout dev
 sudo apt install cmake g++-14 clang++-18 libtd-dev libssl-dev \
                  libzstd-dev libblake3-dev libboost-dev libfuse3-dev
 
-# Build
+# Build (requires GCC 14 / Clang 18 or newer; add -DTV_BUILD_TDLIB=ON
+# for a real Telegram build — the default configure produces a stub
+# binary without Telegram support)
 cmake -B build -DCMAKE_BUILD_TYPE=Debug -DTV_BUILD_TESTS=ON
 cmake --build build -j$(nproc)
 

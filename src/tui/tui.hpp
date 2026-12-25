@@ -34,9 +34,12 @@ std::vector<int> filter_file_indices_categorized(
     FileFilterCategory category = FileFilterCategory::All);
 } // namespace tui
 
+class AppContext;
+
 class TUI {
 public:
     explicit TUI(TeleVault& vault);
+    explicit TUI(AppContext& ctx, bool demo_mode = false);
     ~TUI();
 
     void run();

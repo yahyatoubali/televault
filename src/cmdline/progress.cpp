@@ -40,8 +40,9 @@ std::string SpeedTracker::formatted_speed() const {
 
 void ProgressBar::update(uint64_t current, uint64_t total, const std::string& suffix) {
     bool is_interactive = ::isatty(fileno(stdout));
-    if (!is_interactive) {
-        return; // Suppress continuous bar updates on non-interactive pipes
+    bool force_progress = (::getenv("TV_PROGRESS") != nullptr);
+    if (!is_interactive && !force_progress) {
+        return; // Suppress continuous bar updates on non-interactive pipes unless requested
     }
 
     int width = 30;
@@ -59,18 +60,27 @@ void ProgressBar::update(uint64_t current, uint64_t total, const std::string& su
     if (!suffix.empty()) {
         std::cout << " " << suffix;
     }
+    if (force_progress && !is_interactive) {
+        std::cout << "\n";
+    }
     std::cout << std::flush;
 }
 
 void ProgressBar::finish() {
-    if (::isatty(fileno(stdout))) {
+    if (::isatty(fileno(stdout)) || (::getenv("TV_PROGRESS") != nullptr)) {
         std::cout << std::endl;
     }
 }
 
 void ProgressBar::set_message(const std::string& msg) {
-    if (::isatty(fileno(stdout))) {
-        std::cout << "\r" << msg << std::flush;
+    bool is_interactive = ::isatty(fileno(stdout));
+    bool force_progress = (::getenv("TV_PROGRESS") != nullptr);
+    if (is_interactive || force_progress) {
+        if (force_progress && !is_interactive) {
+            std::cout << msg << std::endl;
+        } else {
+            std::cout << "\r" << msg << std::flush;
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/version-4.0.3-blue?style=flat-square" alt="version">
+  <img src="https://img.shields.io/github/v/release/yahyatoubali/televault?style=flat-square&label=version" alt="version">
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license">
   <img src="https://img.shields.io/badge/C++-23-yellow?style=flat-square" alt="cpp">
   <img src="https://img.shields.io/badge/os-Linux%20%7C%20macOS-informational?style=flat-square" alt="os">
@@ -13,12 +13,12 @@
 <h1 align="center">
   <img src="./img/logo.png" alt="TeleVault" width="400">
   <br>
-  High-Performance Encrypted Cloud Storage via Telegram
+  High-Performance Encrypted Cloud Storage via Telegram (C++23 Native)
 </h1>
 
 <p align="center">
   <strong>Encrypt → Chunk → Upload directly to your private Telegram channel.</strong><br>
-  <strong>Zero servers. Zero cloud subscriptions. Zero trust required.</strong>
+  <strong>Zero servers. Zero cloud subscriptions. Your keys stay yours.</strong>
 </p>
 
 <p align="center">
@@ -44,12 +44,12 @@
 | **Cost** | 100% Free (your Telegram account) | $5 - $30 / month |
 | **Storage Limit** | Unlimited | 15 GB - 2 TB |
 | **Encryption** | Client-side AES-256-GCM | Server-side or unencrypted |
-| **Trust Model** | Zero-trust (you hold keys & salts) | Trust the provider |
+| **Trust Model** | You hold the password and keys; Telegram stores ciphertext plus readable metadata (names, sizes, hashes) — see Security Model | Trust the provider |
 | **File Chunking** | Multi-threaded Blake3-verified streams | Black-box uploads |
 | **Throughput** | Native C++23 / TDLib MTProto engine | Browser / Python wrappers |
 | **Snapshot Backups** | Isolated GFS retention engine | Expensive snapshot add-ons |
 
-TeleVault turns a **private Telegram channel** into an encrypted, unlimited cloud storage drive. No local database is needed — everything lives as pinned index messages and reply chains in the channel. Your file contents are encrypted before they leave your machine; metadata and the file index are stored as plaintext JSON on your private Telegram channel.
+TeleVault turns a **private Telegram channel** into an encrypted, unlimited cloud storage drive. No local database is needed — everything lives as pinned index messages and reply chains in the channel. File contents are encrypted on your machine before upload: each chunk is compressed with Zstandard, then encrypted with AES-256-GCM (OpenSSL) using a key derived from your vault password with Scrypt (N=131072, r=8, p=1) and a fresh random salt per chunk. Your password and your encryption keys never leave your machine, and Telegram never receives your file contents in plaintext. What Telegram — and anyone who can read your storage channel — *can* see is the vault's metadata: file names, sizes, timestamps, snapshot file paths, and the Blake3 hashes of both the ciphertext and the original plaintext, all stored as readable JSON in the channel's index and metadata messages. A channel reader can therefore list what you store and confirm whether a specific known file is in your vault, but cannot read any file's contents. Keeping your storage channel private is part of the security model, not an optional extra.
 
 ---
 
@@ -84,12 +84,13 @@ case "${OS}-${ARCH}" in
   *) echo "Unsupported platform: ${OS}-${ARCH} — build from source instead." >&2; exit 1 ;;
 esac
 
-# Download, verify checksum, and unpack
-curl -sLO "https://github.com/yahyatoubali/televault/releases/latest/download/televault-v4.0.3-${TARGET}.tar.gz"
-curl -sLO "https://github.com/yahyatoubali/televault/releases/latest/download/televault-v4.0.3-${TARGET}.tar.gz.sha256"
-sha256sum -c "televault-v4.0.3-${TARGET}.tar.gz.sha256" || shasum -a 256 -c "televault-v4.0.3-${TARGET}.tar.gz.sha256"
-tar -xzf "televault-v4.0.3-${TARGET}.tar.gz"
-cd "televault-v4.0.3-${TARGET}"
+# Download, verify checksum, and unpack (VERSION resolves to the latest release)
+VERSION="$(curl -s https://api.github.com/repos/yahyatoubali/televault/releases/latest | grep '"tag_name"' | sed 's/.*"v\([^"]*\)".*/\1/')"
+curl -sLO "https://github.com/yahyatoubali/televault/releases/latest/download/televault-v${VERSION}-${TARGET}.tar.gz"
+curl -sLO "https://github.com/yahyatoubali/televault/releases/latest/download/televault-v${VERSION}-${TARGET}.tar.gz.sha256"
+sha256sum -c "televault-v${VERSION}-${TARGET}.tar.gz.sha256" || shasum -a 256 -c "televault-v${VERSION}-${TARGET}.tar.gz.sha256"
+tar -xzf "televault-v${VERSION}-${TARGET}.tar.gz"
+cd "televault-v${VERSION}-${TARGET}"
 
 # Install to system PATH
 sudo cp televault /usr/local/bin/televault
@@ -122,6 +123,8 @@ brew install cmake boost openssl@3 zstd pkg-config
 
 ### Compile & Test
 
+> **Note:** the default configure builds a **stub binary without Telegram support**. For a real build, add `-DTV_BUILD_TDLIB=ON` to the configure command. Building requires **GCC 14 / Clang 18 or newer** (the C++23 `<print>` floor).
+
 ```bash
 # Configure release build
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DTV_BUILD_TESTS=ON
@@ -129,7 +132,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DTV_BUILD_TESTS=ON
 # Build native binary
 cmake --build build -j$(nproc)
 
-# Run full test suite (8 GTest suites)
+# Run the test suite
 ctest --test-dir build --output-on-failure
 
 # Install to local prefix
@@ -182,6 +185,23 @@ tvt tui
 - **Instant Preview**: Press `p` for chunk-0 syntax-highlighted text or hex dump preview.
 - **Transfers**: Press `u` for interactive upload modal, `d` for download modal with live progress gauge.
 - **File Management**: Press `x` / `Del` for safe deletion modal, `r` / `F5` to refresh from channel, `?` for full help.
+
+### Desktop Graphical User Interface (`tvt gui` / `televault-gui`)
+
+TeleVault includes a modern, high-performance desktop GUI application built with native C++23 and Qt6 / QML:
+
+```bash
+tvt gui
+# or directly:
+televault-gui
+```
+
+- **Vault Explorer**: Interactive file browsing, real-time search, and category filters (Media, Documents, Archives, Code).
+- **Drag & Drop Uploads**: Drag any file or directory directly onto the window to automatically encrypt and upload to your vault.
+- **Transfer Queue**: Real-time progress monitoring with bytes transferred, transfer speeds, and cancellation controls.
+- **Cryptographic Details**: Inspect Blake3 checksums, Scrypt KDF parameters, chunk offsets, and compression ratios.
+- **Encrypted Trash Bin**: Recover deleted files or permanently purge them.
+- **Desktop Integration**: Installs `.desktop` launcher and high-resolution scalable icon into system app menus.
 
 ### Core Vault Operations
 
@@ -241,7 +261,7 @@ Press `Ctrl+C` at any time to shut down the watcher cleanly with zero orphan loc
 Original Plaintext File
      │
      ▼
-Multi-Threaded Chunker (100 MB default; 32 MB low-resource)
+Multi-Threaded Chunker (push uses 256 MB chunks; 32 MB in low-resource mode; the standalone chunker utility defaults to 20 MB)
      │
      ▼
 Blake3 Plaintext Integrity Hash (original_hash)
@@ -251,7 +271,7 @@ Zstandard Compression (level 3) -- auto-skips incompressible binaries
      │
      ▼
 OpenSSL 3 AES-256-GCM Encryption
-  ├── Argon2id / PBKDF2 with dual-salt fallback
+  ├── Key Derivation: Scrypt (N=2^17, r=8, p=1) from the vault password, fresh random 16-byte salt per chunk
   ├── Random 12-byte Nonce per chunk
   └── 16-byte Authentication Tag
      │

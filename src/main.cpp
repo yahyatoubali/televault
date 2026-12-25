@@ -7,18 +7,22 @@
 
 #include "util/logging.hpp"
 #include "util/config.hpp"
+#include "util/shutdown.hpp"
 #include "cmdline/cli.hpp"
 #include "core/app_context.hpp"
 
 using namespace tv;
 
 namespace {
-    std::atomic<bool> g_shutdown{false};
     AppContext* g_app_ctx{};
 
     void signal_handler(int sig) {
         if (sig == SIGINT || sig == SIGTERM) {
-            g_shutdown.store(true, std::memory_order_relaxed);
+            // tv::g_shutdown (util/shutdown.hpp, defined in tv_core):
+            // the Telegram client's sync waits poll it and abort
+            // promptly (F-23). Before F-23 the flag lived here and
+            // was read nowhere else in the tree.
+            tv::g_shutdown.store(true, std::memory_order_relaxed);
         }
     }
 }
@@ -57,14 +61,20 @@ int main(int argc, char** argv) {
     }, "Debug logging");
 
     // ── Build CLI ─────────────────────────────────────────────────────
-    build_cli(app, app_ctx);
+    int cli_result = 0;
+    build_cli(app, app_ctx, cli_result);
 
     // ── Parse ─────────────────────────────────────────────────────────
     try {
         app.parse(argc, argv);
     } catch (const CLI::ParseError& e) {
         app_ctx.shutdown();
-        return app.exit(e);
+        // F-17 exit-code policy: 0 success, 1 operational failure,
+        // 2 usage error. app.exit(e) returns 0 for --help/--version
+        // and CLI11's own code (observed 109) for real parse errors;
+        // map every real parse error to 2, in this one place.
+        int rc = app.exit(e);
+        return (rc == 0) ? 0 : 2;
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << "\n";
         app_ctx.shutdown();
@@ -72,5 +82,5 @@ int main(int argc, char** argv) {
     }
 
     app_ctx.shutdown();
-    return 0;
+    return cli_result;
 }

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=TeleVault
+GenericName=Encrypted Cloud Storage
+Comment=Encrypted cloud storage on Telegram channels
+Exec=televault-gui %U
+Icon=televault-gui
+Terminal=false
+Categories=Utility;Archiving;FileTools;Network;
+Keywords=telegram;vault;storage;cloud;encrypt;backup;
+StartupNotify=true
+MimeType=application/x-televault;

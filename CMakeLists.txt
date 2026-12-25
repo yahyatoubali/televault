@@ -13,6 +13,22 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# ── Compiler floor (F-18) ─────────────────────────────────────────────
+# TeleVault uses C++23 <print> and friends; fail at configure time with
+# a clear message instead of 90% into the build. Host compiler only —
+# this is a version check, not a standard check, and does not interact
+# with TDLib's own subproject settings.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
+    message(FATAL_ERROR "TeleVault requires GCC 14+ (C++23 <print>); found GCC ${CMAKE_CXX_COMPILER_VERSION}.")
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 18)
+    message(FATAL_ERROR "TeleVault requires Clang 18+ (C++23 <print>); found Clang ${CMAKE_CXX_COMPILER_VERSION}.")
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)
+    # Floor set to what the macos-14 CI runners ship (Xcode 15.x) and pass with.
+    message(FATAL_ERROR "TeleVault requires AppleClang 15+ (Xcode 15+); found ${CMAKE_CXX_COMPILER_VERSION}.")
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    message(WARNING "MSVC is an untested platform for TeleVault; no compiler floor is enforced.")
+endif()
+
 # ── Options ────────────────────────────────────────────────────────────
 option(TV_BUILD_TDLIB "Build with tdlib Telegram support" OFF)
 if(APPLE)
@@ -22,6 +38,7 @@ else()
 endif()
 option(TV_BUILD_WEBDAV "Build WebDAV support" ON)
 option(TV_BUILD_TUI   "Build TUI support"   ON)
+option(TV_BUILD_GUI   "Build Desktop GUI application" ON)
 option(TV_BUILD_TESTS "Build tests"         ON)
 option(TV_LOW_RESOURCE "Low-resource defaults" OFF)
 option(TV_ENABLE_SANITIZERS "Enable AddressSanitizer (ASan) and UndefinedBehaviorSanitizer (UBSan)" OFF)
@@ -81,6 +98,13 @@ if(NOT ZSTD_FOUND)
         message(FATAL_ERROR "libzstd not found. Install with 'brew install zstd' or 'apt install libzstd-dev'")
     endif()
 endif()
+if(TV_BUILD_GUI)
+    find_package(Qt6 COMPONENTS Core Gui Quick QuickControls2 Widgets Svg QUIET)
+    if(Qt6_FOUND)
+        message(STATUS "TeleVault: Found Qt6 v${Qt6_VERSION} for Desktop GUI")
+    endif()
+endif()
+
 pkg_check_modules(BLAKE3 QUIET IMPORTED_TARGET libblake3)
 if(NOT BLAKE3_FOUND)
     find_path(BLAKE3_INCLUDE_DIR blake3.h HINTS /opt/homebrew/include /usr/local/include)

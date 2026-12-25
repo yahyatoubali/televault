@@ -7,11 +7,21 @@
 #include <openssl/rand.h>
 #include <thread>
 #include <atomic>
+#include <deque>
+#include <map>
+#include <mutex>
 #include <regex>
 #include <filesystem>
 #include <algorithm>
+#include <vector>
 #include <iomanip>
 #include <sstream>
+#ifndef _WIN32
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#endif
 
 namespace beast = boost::beast;
 namespace http = beast::http;
@@ -22,10 +32,63 @@ namespace tv {
 
 namespace {
 
-std::string generate_random_token(size_t len = 16) {
-    std::vector<unsigned char> buf(len / 2);
-    if (RAND_bytes(buf.data(), static_cast<int>(buf.size())) != 1) {
-        return "tvshare12345678";
+// F-11: constant-time equality for PIN comparison. Length is checked
+// first (a PIN's length is not the secret); the byte loop accumulates
+// XOR differences without early exit.
+bool secure_equal(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+    }
+    return diff == 0;
+}
+
+// Extract one cookie value from a Cookie header ("a=1; tv_pin=xyz").
+std::string get_cookie_value(std::string_view header, std::string_view name) {
+    size_t pos = 0;
+    while (pos < header.size()) {
+        auto end = header.find(';', pos);
+        if (end == std::string_view::npos) end = header.size();
+        auto pair = header.substr(pos, end - pos);
+        auto eq = pair.find('=');
+        if (eq != std::string_view::npos) {
+            auto key = pair.substr(0, eq);
+            size_t b = key.find_first_not_of(" \t");
+            size_t e = key.find_last_not_of(" \t");
+            if (b != std::string_view::npos && key.substr(b, e - b + 1) == name) {
+                return std::string(pair.substr(eq + 1));
+            }
+        }
+        pos = end + 1;
+    }
+    return "";
+}
+
+// Extract one field from an application/x-www-form-urlencoded body.
+std::string get_form_field(std::string_view body, std::string_view key) {
+    std::string needle = std::string(key) + "=";
+    size_t pos = 0;
+    while (pos < body.size()) {
+        auto end = body.find('&', pos);
+        if (end == std::string_view::npos) end = body.size();
+        auto pair = body.substr(pos, end - pos);
+        if (pair.starts_with(needle)) return std::string(pair.substr(needle.size()));
+        pos = end + 1;
+    }
+    return "";
+}
+
+} // namespace
+
+namespace detail {
+
+std::string generate_share_token(
+    size_t entropy_bytes,
+    const std::function<int(unsigned char*, int)>& rand_bytes) {
+    std::vector<unsigned char> buf(entropy_bytes);
+    if (rand_bytes(buf.data(), static_cast<int>(buf.size())) != 1) {
+        return "";  // F-11: never substitute a constant fallback token
     }
     std::ostringstream oss;
     for (auto b : buf) {
@@ -33,6 +96,10 @@ std::string generate_random_token(size_t len = 16) {
     }
     return oss.str();
 }
+
+} // namespace detail
+
+namespace {
 
 std::string guess_mime(const std::string& path) {
     auto ext = std::filesystem::path(path).extension().string();
@@ -71,19 +138,6 @@ std::string format_size_human(uint64_t bytes) {
     return ss.str();
 }
 
-std::string get_query_param(std::string_view target, std::string_view key) {
-    auto q_pos = target.find('?');
-    if (q_pos == std::string_view::npos) return "";
-    auto query = target.substr(q_pos + 1);
-    std::string needle = std::string(key) + "=";
-    auto pos = query.find(needle);
-    if (pos == std::string_view::npos) return "";
-    auto val = query.substr(pos + needle.size());
-    auto amp = val.find('&');
-    if (amp != std::string_view::npos) val = val.substr(0, amp);
-    return std::string(val);
-}
-
 } // namespace
 
 class ShareServer::Impl {
@@ -106,13 +160,32 @@ public:
     bool start(const ShareOptions& opts, bool blocking) {
         if (running_) return true;
         opts_ = opts;
-        token_ = opts_.token.empty() ? generate_random_token(16) : opts_.token;
+        if (opts_.token.empty()) {
+            // F-11: 32 bytes of CSPRNG entropy (64 hex chars). An RNG
+            // failure is fatal — the old code silently fell back to a
+            // constant token, which made the "capability" URL public.
+            token_ = detail::generate_share_token(32, ::RAND_bytes);
+            if (token_.empty()) {
+                spdlog::error("ShareServer: secure random generation failed; refusing to start");
+                return false;
+            }
+        } else {
+            token_ = opts_.token;
+        }
         start_time_ = std::chrono::steady_clock::now();
 
         try {
             auto const address = net::ip::make_address(opts_.host);
-            acceptor_ = std::make_unique<tcp::acceptor>(ioc_, tcp::endpoint{address, opts_.port});
+            // Open, set SO_REUSEADDR, then bind — in that order. The
+            // previous code bound inside the acceptor constructor and
+            // set the option afterwards, too late for a listener whose
+            // port still had TIME_WAIT sockets from a previous run
+            // (found by the F-11 suite re-binding a just-used port).
+            acceptor_ = std::make_unique<tcp::acceptor>(ioc_);
+            acceptor_->open(address.is_v6() ? tcp::v6() : tcp::v4());
             acceptor_->set_option(net::socket_base::reuse_address(true));
+            acceptor_->bind(tcp::endpoint{address, opts_.port});
+            acceptor_->listen(net::socket_base::max_listen_connections);
         } catch (const std::exception& e) {
             spdlog::error("ShareServer failed to bind {}:{}: {}", opts_.host, opts_.port, e.what());
             return false;
@@ -134,16 +207,98 @@ public:
         if (!running_) return;
         running_ = false;
 
-        beast::error_code ec;
-        if (acceptor_) {
-            acceptor_->close(ec);
-        }
-        ioc_.stop();
+        // Wake the blocking accept() in run_loop with a throwaway
+        // self-connection: closing the acceptor from another thread
+        // does not interrupt a synchronous accept already in flight,
+        // so without this the join below hangs forever (found by the
+        // F-11 suite — the first non-blocking start/stop exercise of
+        // this server; the CLI's blocking path exits via SIGINT and
+        // never hit it). The woken iteration sees running_ == false
+        // and performs the socket shutdown on the accept thread
+        // itself (see run_loop/shutdown_sockets), then exits.
+        //
+        // Finding 2, shape (b): the wake-up is a RAW socket that never
+        // registers with the io_context. The previous form constructed
+        // a tcp::socket on ioc_ from this (non-accept) thread — a
+        // reactor registration racing the accept thread's own reactor
+        // work, one arm of the teardown heap corruption.
+        wake_accept_loop();
 
         if (thread_ && thread_->joinable()) {
             thread_->join();
         }
         thread_.reset();
+
+        // Drain detached connection handlers before returning, so the
+        // Impl (destroyed after stop()) is never freed under a live
+        // handler.
+        //
+        // Finding 2, shape (c): this wait is UNBOUNDED — the previous
+        // 2 s bound let ~Impl proceed under a live handler, the other
+        // arm of the corruption. The bound is safe to remove because
+        // the accept thread's shutdown path has force-closed every
+        // live handler socket before the join above returned: a
+        // handler blocked in socket I/O has already errored out; a
+        // handler inside a vault read finishes that ONE read (the
+        // Telegram client's waits are finite — 10-300 s by call site
+        // in src/telegram/client.cpp — and serve_file_content writes
+        // to the socket after every read), so its next write fails on
+        // the closed socket and it exits. No handler path loops
+        // without reaching a socket operation, and the PIN-throttle
+        // mutex is never held across I/O. Every handler therefore
+        // terminates, and this wait ends.
+        while (active_handlers_.load() > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+
+    // Raw-socket wake-up for the blocking accept(): connects to the
+    // listener and closes, constructing no Asio object, so nothing
+    // registers with the io_context from the calling thread.
+    void wake_accept_loop() {
+        const std::string wake_host =
+            (opts_.host == "0.0.0.0" || opts_.host.empty()) ? "127.0.0.1" : opts_.host;
+#ifndef _WIN32
+        const bool v6 = wake_host.find(':') != std::string::npos;
+        const int fd = ::socket(v6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) return;
+        if (v6) {
+            sockaddr_in6 addr{};
+            addr.sin6_family = AF_INET6;
+            addr.sin6_port = htons(opts_.port);
+            if (::inet_pton(AF_INET6, wake_host.c_str(), &addr.sin6_addr) == 1) {
+                (void)::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+            }
+        } else {
+            sockaddr_in addr{};
+            addr.sin_family = AF_INET;
+            addr.sin_port = htons(opts_.port);
+            if (::inet_pton(AF_INET, wake_host.c_str(), &addr.sin_addr) == 1) {
+                (void)::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+            }
+        }
+        ::close(fd);
+#else
+        const bool v6 = wake_host.find(':') != std::string::npos;
+        const SOCKET fd = ::socket(v6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0);
+        if (fd == INVALID_SOCKET) return;
+        if (v6) {
+            sockaddr_in6 addr{};
+            addr.sin6_family = AF_INET6;
+            addr.sin6_port = htons(opts_.port);
+            if (::InetPtonA(AF_INET6, wake_host.c_str(), &addr.sin6_addr) == 1) {
+                (void)::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+            }
+        } else {
+            sockaddr_in addr{};
+            addr.sin_family = AF_INET;
+            addr.sin_port = htons(opts_.port);
+            if (::InetPtonA(AF_INET, wake_host.c_str(), &addr.sin_addr) == 1) {
+                (void)::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+            }
+        }
+        ::closesocket(fd);
+#endif
     }
 
     [[nodiscard]] std::string share_url() const {
@@ -153,6 +308,11 @@ public:
 
     void run_loop() {
         while (running_) {
+            // Finding 2, shape (b): finished handlers never close
+            // their own sockets; they queue them in retire_ and this
+            // loop — the accept thread, the only thread that touches
+            // reactor lifecycle — closes them.
+            drain_retirements();
             tcp::socket socket{ioc_};
             beast::error_code ec;
             acceptor_->accept(socket, ec);
@@ -160,14 +320,107 @@ public:
                 if (ec == net::error::operation_aborted) break;
                 continue;
             }
+            if (!running_) break; // the wake-up connection: not served
 
-            std::thread([this, s = std::move(socket)]() mutable {
-                handle_connection(std::move(s));
+            auto shared = std::make_shared<tcp::socket>(std::move(socket));
+            {
+                std::lock_guard lock(sockets_mu_);
+                live_sockets_.push_back(shared);
+            }
+            std::thread([this, s = std::move(shared)]() mutable {
+                handle_connection(s);
             }).detach();
+        }
+        shutdown_sockets();
+    }
+
+    // Accept thread only: close every socket the handlers have
+    // retired, and drop it from the live set.
+    void drain_retirements() {
+        std::vector<std::shared_ptr<tcp::socket>> done;
+        {
+            std::lock_guard lock(sockets_mu_);
+            done.swap(retire_);
+            for (const auto& sp : done) {
+                auto it = std::find(live_sockets_.begin(), live_sockets_.end(), sp);
+                if (it != live_sockets_.end()) live_sockets_.erase(it);
+            }
+        }
+        beast::error_code ec;
+        for (const auto& sp : done) {
+            sp->shutdown(tcp::socket::shutdown_both, ec);
+            sp->close(ec);
         }
     }
 
-    void handle_connection(tcp::socket socket) {
+    // Accept thread only, as run_loop exits (Finding 2, shapes b+c):
+    // the acceptor is closed by the thread that owns it, retirements
+    // are drained, and every live handler socket is force-closed
+    // HERE — which is what makes stop()'s unbounded drain wait safe:
+    // each handler's pending or next socket operation errors out, so
+    // every handler terminates and the wait ends.
+    void shutdown_sockets() {
+        beast::error_code ec;
+        if (acceptor_) {
+            acceptor_->close(ec);
+        }
+        drain_retirements();
+        std::vector<std::shared_ptr<tcp::socket>> live;
+        {
+            std::lock_guard lock(sockets_mu_);
+            live.swap(live_sockets_);
+        }
+        for (const auto& sp : live) {
+            sp->shutdown(tcp::socket::shutdown_both, ec);
+            sp->close(ec);
+        }
+    }
+
+    // Finding 2, shape (b): handler sockets are held as shared_ptrs
+    // in these accept-thread-managed lists. A handler queues its
+    // finished socket in retire_ (RetireGuard) instead of closing or
+    // destroying it on its own thread; only the accept thread closes
+    // sockets. A socket retired after the accept loop's final drain
+    // is destroyed — already closed or peer-dead — at ~Impl, when no
+    // other thread is alive.
+    std::mutex sockets_mu_;
+    std::vector<std::shared_ptr<tcp::socket>> live_sockets_;
+    std::vector<std::shared_ptr<tcp::socket>> retire_;
+
+    // Detached per-connection threads capture this Impl; stop() must
+    // not let the Impl be destroyed under a live handler (found by
+    // the F-11 suite: the stop() wake-up connection's own handler
+    // raced teardown into a double free). Counted here, drained in
+    // stop().
+    std::atomic<int> active_handlers_{0};
+    struct HandlerGuard {
+        std::atomic<int>& n;
+        explicit HandlerGuard(std::atomic<int>& c) : n(c) { n.fetch_add(1); }
+        ~HandlerGuard() { n.fetch_sub(1); }
+    };
+
+    // Finding 2, shape (b): on handler exit the socket is queued for
+    // the accept thread to close — never closed or destroyed here.
+    // Declared after HandlerGuard in handle_connection, so it is
+    // destroyed BEFORE the count drops: active_handlers_ == 0 implies
+    // every finished socket is already retired or force-closed.
+    struct RetireGuard {
+        std::mutex& mu;
+        std::vector<std::shared_ptr<tcp::socket>>& retire;
+        std::shared_ptr<tcp::socket> socket;
+        RetireGuard(std::mutex& m, std::vector<std::shared_ptr<tcp::socket>>& r,
+                    std::shared_ptr<tcp::socket> s)
+            : mu(m), retire(r), socket(std::move(s)) {}
+        ~RetireGuard() {
+            std::lock_guard lock(mu);
+            retire.push_back(std::move(socket));
+        }
+    };
+
+    void handle_connection(std::shared_ptr<tcp::socket> shared_socket) {
+        HandlerGuard guard(active_handlers_);
+        RetireGuard retire(sockets_mu_, retire_, shared_socket);
+        tcp::socket& socket = *shared_socket;
         beast::error_code ec;
         beast::flat_buffer buffer;
         http::request<http::string_body> req;
@@ -175,8 +428,15 @@ public:
         http::read(socket, buffer, req, ec);
         if (ec) return;
 
+        std::string remote_ip;
         try {
-            serve_connection(socket, req);
+            remote_ip = socket.remote_endpoint().address().to_string();
+        } catch (...) {
+            remote_ip = "unknown";
+        }
+
+        try {
+            serve_connection(socket, req, remote_ip);
         } catch (const std::exception& e) {
             // Never let request errors escape the detached thread as an
             // uncaught exception (std::terminate aborts the server).
@@ -206,7 +466,40 @@ public:
         }
     }
 
-    void serve_connection(tcp::socket& socket, const http::request<http::string_body>& req) {
+    // F-11 / Auditor R-5: at most 5 failed PIN attempts per source
+    // address within a minute; beyond that the address is refused
+    // (429) for at least 60 s. Failures are logged with source and
+    // count — never with the attempted PIN value.
+    struct PinThrottle {
+        std::mutex m;
+        std::map<std::string, std::deque<std::chrono::steady_clock::time_point>> failures;
+        std::map<std::string, std::chrono::steady_clock::time_point> locked_until;
+    };
+    PinThrottle throttle_;
+
+    bool pin_locked_out(const std::string& ip) {
+        std::lock_guard lock(throttle_.m);
+        auto it = throttle_.locked_until.find(ip);
+        return it != throttle_.locked_until.end() &&
+               std::chrono::steady_clock::now() < it->second;
+    }
+
+    void record_pin_failure(const std::string& ip) {
+        auto now = std::chrono::steady_clock::now();
+        std::lock_guard lock(throttle_.m);
+        auto& dq = throttle_.failures[ip];
+        while (!dq.empty() && now - dq.front() > std::chrono::seconds(60)) dq.pop_front();
+        dq.push_back(now);
+        spdlog::warn("ShareServer: failed PIN attempt from {} ({} in the last minute)",
+                     ip, dq.size());
+        if (dq.size() >= 5) {
+            throttle_.locked_until[ip] = now + std::chrono::seconds(60);
+            spdlog::warn("ShareServer: {} locked out for 60s after repeated PIN failures", ip);
+        }
+    }
+
+    void serve_connection(tcp::socket& socket, const http::request<http::string_body>& req,
+                          const std::string& remote_ip) {
         beast::error_code ec;
 
         if (opts_.expires_in.count() > 0) {
@@ -242,11 +535,63 @@ public:
         }
 
         if (!opts_.pin.empty()) {
-            std::string pin_param = get_query_param(target, "pin");
-            auto pin_hdr = req.find("X-Pin");
-            std::string header_pin = (pin_hdr != req.end()) ? std::string(pin_hdr->value()) : "";
+            if (pin_locked_out(remote_ip)) {
+                http::response<http::string_body> res{http::status::too_many_requests, req.version()};
+                res.set(http::field::content_type, "text/plain");
+                res.body() = "429 Too Many Requests: too many failed PIN attempts; try again later";
+                res.prepare_payload();
+                http::write(socket, res, ec);
+                return;
+            }
 
-            if (pin_param != opts_.pin && header_pin != opts_.pin) {
+            // F-11: the PIN is accepted via the X-Pin header, the
+            // tv_pin cookie (set by the form POST below), or the form
+            // POST itself — never via a ?pin= query parameter, which
+            // leaked it into browser history and server logs.
+            std::string presented;
+            bool has_presented = false;
+            auto pin_hdr = req.find("X-Pin");
+            if (pin_hdr != req.end()) {
+                presented = std::string(pin_hdr->value());
+                has_presented = true;
+            }
+            if (!has_presented) {
+                auto cookie_hdr = req.find(http::field::cookie);
+                if (cookie_hdr != req.end()) {
+                    auto v = get_cookie_value(std::string(cookie_hdr->value()), "tv_pin");
+                    if (!v.empty()) {
+                        presented = v;
+                        has_presented = true;
+                    }
+                }
+            }
+            const bool is_post = req.method() == http::verb::post;
+            if (!has_presented && is_post) {
+                auto v = get_form_field(req.body(), "pin");
+                if (!v.empty()) {
+                    presented = v;
+                    has_presented = true;
+                }
+            }
+
+            if (has_presented && secure_equal(presented, opts_.pin)) {
+                if (is_post) {
+                    // Browser flow: set the cookie and redirect to the
+                    // clean URL — the PIN never appears in an address
+                    // bar, history entry, or access log.
+                    http::response<http::string_body> res{http::status::found, req.version()};
+                    res.set(http::field::location,
+                            path_prefix + (subpath.empty() ? std::string("/") : subpath));
+                    res.set(http::field::set_cookie,
+                            "tv_pin=" + opts_.pin +
+                                "; HttpOnly; SameSite=Strict; Path=" + path_prefix + "/");
+                    res.prepare_payload();
+                    http::write(socket, res, ec);
+                    return;
+                }
+                // Header/cookie auth: fall through to the content.
+            } else {
+                if (has_presented) record_pin_failure(remote_ip);
                 http::response<http::string_body> res{http::status::ok, req.version()};
                 res.set(http::field::content_type, "text/html; charset=utf-8");
                 res.body() = R"(<!DOCTYPE html>
@@ -268,7 +613,7 @@ public:
 <div class="box">
   <h2>🔒 Protected Share</h2>
   <p>Please enter the security PIN to unlock this file.</p>
-  <form method="GET">
+  <form method="POST">
     <input type="password" name="pin" placeholder="••••" autofocus required autocomplete="off" />
     <button type="submit">Unlock & View</button>
   </form>
@@ -299,7 +644,10 @@ public:
         std::string mime = guess_mime(file_info->name);
         bool is_video = mime.starts_with("video/");
         bool is_audio = mime.starts_with("audio/");
-        std::string pin_suffix = opts_.pin.empty() ? "" : ("?pin=" + opts_.pin);
+        // F-11: generated links carry no PIN — the browser authenticates
+        // with the tv_pin cookie set by the form POST; API clients use
+        // the X-Pin header.
+        const std::string pin_suffix;
 
         std::string time_remaining_str = "No expiry";
         if (opts_.expires_in.count() > 0) {

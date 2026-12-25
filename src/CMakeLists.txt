@@ -6,6 +6,8 @@ set(CORE_SOURCES
     util/retry.cpp
     util/format.cpp
     util/platform.cpp
+    util/shutdown.cpp
+    util/tempfile.cpp
     crypto/aes256gcm.cpp
     crypto/kdf.cpp
     crypto/stream.cpp
@@ -18,6 +20,7 @@ set(CORE_SOURCES
     preview/preview.cpp
     gc/gc.cpp
     core/journal.cpp
+    core/pull_journal.cpp
     schedule/schedule.cpp
     schedule/systemd.cpp
     telegram/qr.cpp
@@ -30,6 +33,8 @@ set(CORE_HEADERS
     util/retry.hpp
     util/format.hpp
     util/platform.hpp
+    util/shutdown.hpp
+    util/tempfile.hpp
     crypto/aes256gcm.hpp
     crypto/kdf.hpp
     crypto/stream.hpp
@@ -42,12 +47,14 @@ set(CORE_HEADERS
     preview/preview.hpp
     gc/gc.hpp
     core/journal.hpp
+    core/pull_journal.hpp
     schedule/schedule.hpp
     schedule/systemd.hpp
     telegram/qr.hpp
     models/file_metadata.hpp
     models/vault_index.hpp
     models/snapshot.hpp
+    models/retention.hpp
     models/config.hpp
     models/transfer_progress.hpp
 )
@@ -94,6 +101,7 @@ set(APP_HEADERS
 if(TV_BUILD_TDLIB)
     list(APPEND APP_SOURCES
         telegram/client.cpp
+        telegram/tv1_text.cpp
         telegram/auth.cpp
         telegram/session.cpp
         core/vault.cpp
@@ -101,12 +109,14 @@ if(TV_BUILD_TDLIB)
         core/index.cpp
         core/app_context.cpp
         backup/engine.cpp
-        backup/snapshot.cpp
         watcher/watcher.cpp
         webdav/stream_server.cpp
     )
     list(APPEND APP_HEADERS
+        telegram/transport.hpp
+        telegram/tv1_text.hpp
         telegram/client.hpp
+        telegram/channel_check.hpp
         telegram/auth.hpp
         telegram/session.hpp
         core/vault.hpp
@@ -114,7 +124,7 @@ if(TV_BUILD_TDLIB)
         core/index.hpp
         core/app_context.hpp
         backup/engine.hpp
-        backup/snapshot.hpp
+        backup/incremental.hpp
         watcher/watcher.hpp
         webdav/stream_server.hpp
     )
@@ -250,3 +260,14 @@ install(TARGETS televault DESTINATION bin)
 install(CODE "
     execute_process(COMMAND \${CMAKE_COMMAND} -E create_symlink televault \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/bin/tvt\")
 ")
+
+# ── Desktop GUI Application ───────────────────────────────────────────
+if(TV_BUILD_GUI)
+    find_package(Qt6 COMPONENTS Core Gui Quick QuickControls2 Widgets Svg QUIET)
+    if(Qt6_FOUND)
+        message(STATUS "TeleVault: Building Desktop GUI (Qt6 v${Qt6_VERSION})")
+        add_subdirectory(gui)
+    else()
+        message(STATUS "TeleVault: Qt6 not found, skipping Desktop GUI build.")
+    endif()
+endif()

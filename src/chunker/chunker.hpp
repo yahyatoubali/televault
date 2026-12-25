@@ -9,12 +9,37 @@
 #include <fstream>
 #include <filesystem>
 #include <stdexcept>
+#include <spdlog/spdlog.h>
+#include "../models/config.hpp"
 
 namespace tv {
 
-inline constexpr uint64_t DEFAULT_CHUNK_SIZE = 20 * 1024 * 1024;      // 20MB
-inline constexpr uint64_t MAX_CHUNK_SIZE = 50 * 1024 * 1024;          // 50MB
-inline constexpr uint64_t LOW_RESOURCE_CHUNK_SIZE = 32 * 1024 * 1024; // 32MB
+// F-8: chunk sizes have ONE source — Config (chunk_size, and
+// low_resource.chunk_size when low-resource mode is on). There is no
+// chunker-side default anymore: every entry point below takes the size
+// explicitly, resolved through effective_chunk_size(). (The old
+// DEFAULT_CHUNK_SIZE of 20 MB silently governed nothing in production
+// — vault push hardcoded its own 256/32 MB — while MAX_CHUNK_SIZE
+// claimed a 50 MB ceiling that push exceeded by 5x.)
+inline constexpr uint64_t MAX_CHUNK_SIZE = 256 * 1024 * 1024; // validation ceiling, enforced below
+inline constexpr uint64_t LOW_RESOURCE_CHUNK_SIZE = kDefaultLowResourceChunkSize; // alias, not a second literal
+
+// The single resolution point for "how big are chunks for this run":
+// low-resource value when the mode is on, the configured value
+// otherwise, clamped to the ceiling (and away from 0, which would
+// stall the push loop) with a warning whenever reality is adjusted.
+[[nodiscard]] inline uint64_t effective_chunk_size(const Config& cfg) {
+    uint64_t size = cfg.low_resource.enabled ? cfg.low_resource.chunk_size : cfg.chunk_size;
+    if (size == 0) {
+        spdlog::warn("Configured chunk size is 0; falling back to the default");
+        size = cfg.low_resource.enabled ? kDefaultLowResourceChunkSize : 256ull * 1024 * 1024;
+    }
+    if (size > MAX_CHUNK_SIZE) {
+        spdlog::warn("Configured chunk size {} exceeds the {} ceiling; clamping", size, MAX_CHUNK_SIZE);
+        size = MAX_CHUNK_SIZE;
+    }
+    return size;
+}
 
 struct Chunk {
     int64_t index{};
@@ -64,7 +89,7 @@ public:
         bool at_end_{true};
     };
 
-    ChunkStream(std::string path, uint64_t chunk_size = DEFAULT_CHUNK_SIZE);
+    ChunkStream(std::string path, uint64_t chunk_size);
 
     [[nodiscard]] Iterator begin() const;
     [[nodiscard]] Iterator end() const;
@@ -81,14 +106,14 @@ public:
 
 private:
     std::string path_;
-    uint64_t chunk_size_{DEFAULT_CHUNK_SIZE};
+    uint64_t chunk_size_{};
     uint64_t file_size_{0};
 };
 
-[[nodiscard]] ChunkStream iter_chunks(const std::string& file_path, uint64_t chunk_size = DEFAULT_CHUNK_SIZE);
+[[nodiscard]] ChunkStream iter_chunks(const std::string& file_path, uint64_t chunk_size);
 void iter_chunks_async(const std::string& file_path, uint64_t chunk_size, ChunkCallback cb);
 
-[[nodiscard]] uint64_t count_chunks(uint64_t file_size, uint64_t chunk_size = DEFAULT_CHUNK_SIZE) noexcept;
-[[nodiscard]] Chunk read_chunk(const std::string& file_path, int64_t index, uint64_t chunk_size = DEFAULT_CHUNK_SIZE);
+[[nodiscard]] uint64_t count_chunks(uint64_t file_size, uint64_t chunk_size) noexcept;
+[[nodiscard]] Chunk read_chunk(const std::string& file_path, int64_t index, uint64_t chunk_size);
 
 } // namespace tv

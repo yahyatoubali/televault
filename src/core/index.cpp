@@ -6,7 +6,23 @@
 
 namespace tv {
 
-IndexManager::IndexManager(TelegramClient& tg) : tg_(tg) {}
+// F-21: a message is a vault-index candidate only if it does not
+// declare a different type. A present "type" that is not
+// "vault_index" disqualifies the message outright, whatever other
+// fields it carries (a snapshot_index message may legitimately
+// contain files/version-shaped fields). Messages with NO type
+// field keep the shape-based acceptance — that is not just the
+// legacy population: this tree's own VaultIndex serialisation
+// (models/vault_index.hpp to_json) writes no type field, so
+// production vault indexes are typeless today.
+static bool is_vault_index_candidate(const nlohmann::json& j) {
+    if (j.contains("type") && j["type"].is_string()
+        && j.value("type", "") != "vault_index") return false;
+    return j.value("type", "") == "vault_index"
+        || (j.contains("files") && j.contains("version"));
+}
+
+IndexManager::IndexManager(ITelegramTransport& tg) : tg_(tg) {}
 
 int64_t IndexManager::find_pinned_message_id(int64_t chat_id) const {
     return tg_.get_pinned_message_id(chat_id);
@@ -20,7 +36,15 @@ std::string IndexManager::serialize() const {
 bool IndexManager::deserialize(const std::string& json_str) {
     try {
         auto j = nlohmann::json::parse(json_str);
-        if (j.value("type", "") == "vault_index" || (j.contains("files") && j.contains("version"))) {
+        // F-21 guard, before BOTH acceptance branches below: a
+        // declared non-vault type is rejected outright, so the
+        // files-object branch cannot adopt a dual-shape message
+        // either.
+        if (j.contains("type") && j["type"].is_string()
+            && j.value("type", "") != "vault_index") {
+            return false;
+        }
+        if (is_vault_index_candidate(j)) {
             index_ = j.get<VaultIndex>();
             return true;
         }
@@ -47,15 +71,59 @@ bool IndexManager::sync_internal(int64_t chat_id) {
         if (m.text.empty()) continue;
         try {
             auto j = nlohmann::json::parse(m.text);
-            if (j.value("type", "") == "vault_index" || (j.contains("files") && j.contains("version"))) {
+            if (is_vault_index_candidate(j)) {
                 auto remote_idx = j.get<VaultIndex>();
+                const int64_t remote_version = remote_idx.version;
+                // F-27: our own current index message (same id,
+                // same version) carries nothing we do not already
+                // hold — merging it must not re-adopt its
+                // tombstones over entries re-added locally since
+                // that write (remove + save, then add_file + save
+                // would otherwise lose the re-add to our own
+                // tombstone). Every write goes through save(),
+                // which always bumps the version, so id+version
+                // equality means the message is unchanged since we
+                // wrote/loaded it; a peer's edit always differs.
+                if (m.id == index_message_id_ && remote_version == index_.version) {
+                    break;
+                }
+                // F-27(a): adopt the remote index's tombstones
+                // first — a deletion newer than (or unknown to)
+                // our state erases the local entry and is kept.
+                for (const auto& [fid, tv] : remote_idx.removed) {
+                    auto lt = index_.removed.find(fid);
+                    if (lt == index_.removed.end() || tv >= lt->second) {
+                        if (index_.files.erase(fid) > 0) updated = true;
+                        index_.removed[fid] = tv;
+                    }
+                }
+                // F-27(b): merge remote files, gated by local
+                // tombstones. t >= remote version: our deletion is
+                // newer than that writer — skip the entry.
+                // t < remote version: the fid was re-added by a
+                // newer writer — drop the tombstone, accept.
                 for (const auto& [fid, mid] : remote_idx.files) {
+                    if (auto lt = index_.removed.find(fid); lt != index_.removed.end()) {
+                        if (lt->second >= remote_version) continue;
+                        index_.removed.erase(lt);
+                    }
                     if (auto it = index_.files.find(fid); it == index_.files.end()) {
                         index_.files[fid] = mid;
                         updated = true;
                     } else if (mid != it->second) {
                         it->second = mid;
                         updated = true;
+                    }
+                }
+                // F-27(c): GC — a tombstone older than a remote
+                // index that does not carry the fid has propagated
+                // past that writer; drop it so the set stays
+                // bounded by unpropagated deletions.
+                for (auto it = index_.removed.begin(); it != index_.removed.end();) {
+                    if (it->second < remote_version && !remote_idx.files.contains(it->first)) {
+                        it = index_.removed.erase(it);
+                    } else {
+                        ++it;
                     }
                 }
                 if (index_message_id_ == 0 || m.id > index_message_id_) {
@@ -73,6 +141,11 @@ bool IndexManager::sync_internal(int64_t chat_id) {
             auto j = nlohmann::json::parse(m.text);
             if (j.contains("id") && j.contains("name") && (j.contains("chunks") || j.contains("has_manifest"))) {
                 std::string fid = j["id"].get<std::string>();
+                // F-27: a tombstoned fid is not re-discovered —
+                // remove_index_entry leaves the metadata message
+                // on the channel by design, and discovery must not
+                // resurrect what the index deleted.
+                if (index_.removed.contains(fid)) continue;
                 if (auto it = index_.files.find(fid); it == index_.files.end()) {
                     index_.files[fid] = m.id;
                     updated = true;
@@ -135,7 +208,7 @@ bool IndexManager::load(int64_t chat_id) {
                 if (msg.text.empty()) continue;
                 try {
                     auto j = nlohmann::json::parse(msg.text);
-                    if (index_message_id_ == 0 && (j.value("type", "") == "vault_index" || (j.contains("files") && j.contains("version")))) {
+                    if (index_message_id_ == 0 && is_vault_index_candidate(j)) {
                         if (deserialize(msg.text)) {
                             index_message_id_ = msg.id;
                         }
@@ -227,11 +300,19 @@ bool IndexManager::save(int64_t chat_id) {
 void IndexManager::add_file(const std::string& file_id, int64_t metadata_msg_id) {
     std::lock_guard lock(mutex_);
     index_.files[file_id] = metadata_msg_id;
+    // F-27: an explicit re-add clears any tombstone for the fid.
+    index_.removed.erase(file_id);
 }
 
 void IndexManager::remove_file(const std::string& file_id) {
     std::lock_guard lock(mutex_);
     index_.files.erase(file_id);
+    // F-27: record a durable tombstone at the version the next
+    // save will stamp (save() increments before serialising), so
+    // the tombstone's version equals the version of the first
+    // index that carries the deletion — and the deletion survives
+    // save's pre-sync and peers' saves as a mergeable fact.
+    index_.removed[file_id] = index_.version + 1;
 }
 
 std::optional<int64_t> IndexManager::get_metadata_msg_id(const std::string& file_id) const {

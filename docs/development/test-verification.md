@@ -1,5 +1,7 @@
 # TeleVault E2E Test Suite Readiness Report (TEST_READY)
 
+> **Status: design document** — the pytest suite described here is not shipped in this repository; the shipped suite is the ctest suite (see README).
+
 **Status**: READY FOR TESTING & CI INTEGRATION  
 **Test Suite Directory**: `tests/e2e/`  
 **Test Framework**: Pytest 9.0.2 with Custom Python/C++ Opaque-Box Test Harness  

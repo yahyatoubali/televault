@@ -1,6 +1,8 @@
 #include "vault.hpp"
 #include "index.hpp"
 #include "journal.hpp"
+#include "pull_journal.hpp"
+#include "../util/retry.hpp"
 #include "../telegram/client.hpp"
 #include "../chunker/chunker.hpp"
 #include "../chunker/fastcdc.hpp"
@@ -10,6 +12,8 @@
 #include "../crypto/kdf.hpp"
 #include "../models/config.hpp"
 #include "../util/format.hpp"
+#include "../util/tempfile.hpp"
+#include "../util/config.hpp"
 
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
@@ -31,14 +35,10 @@ namespace tv {
 // ── Implementation ────────────────────────────────────────────────────
 class TeleVault::Impl {
 public:
-    TelegramClient& tg;
+    ITelegramTransport& tg;
     std::unique_ptr<IndexManager> index_mgr;
     int64_t channel_id_{};
     bool low_resource_{};
-
-    // Encryption
-    std::array<uint8_t, 32> master_key{};
-    bool have_key{};
 
     mutable std::unordered_map<int64_t, FileMetadata> metadata_cache_;
     mutable std::mutex cache_mutex_;
@@ -63,7 +63,7 @@ public:
         return true;
     }
 
-    explicit Impl(TelegramClient& tg_client) : tg(tg_client) {}
+    explicit Impl(ITelegramTransport& tg_client) : tg(tg_client) {}
 
     std::vector<int64_t> shard_channel_ids_;
     void set_shards(std::vector<int64_t> ids) {
@@ -77,16 +77,6 @@ public:
 
         index_mgr = std::make_unique<IndexManager>(tg);
         return index_mgr->load(channel_id);
-    }
-
-    // ── Key derivation ──────────────────────────────────────────────
-    void derive_master_key(const std::string& password) {
-        std::string salt_str = "televault" + std::to_string(channel_id_);
-        std::span<const uint8_t> salt(
-            reinterpret_cast<const uint8_t*>(salt_str.data()), salt_str.size());
-        auto key = derive_key(password, salt);
-        master_key = key;
-        have_key = true;
     }
 
     // ── Upload pipeline (Streaming chunking with bounded RAM) ──────
@@ -108,9 +98,12 @@ public:
         if (cb) cb({0, file_size, "Hashing file...", 0});
         auto file_hash = hash_file(local_path);
 
-        auto chunk_size = low_resource_
-            ? static_cast<uint64_t>(32) * 1024 * 1024
-            : static_cast<uint64_t>(256) * 1024 * 1024;
+        // F-8: chunk size resolves from Config through the single
+        // resolution point (was a hardcoded 32/256 MB pair that no
+        // config value could reach). The low_resource_ member still
+        // drives its other behaviours; unifying the flag itself with
+        // cfg.low_resource.enabled is a flagged follow-up, not this PR.
+        auto chunk_size = effective_chunk_size(ConfigManager::instance().get());
 
         if (!opts.channel_ids.empty()) {
             shard_channel_ids_ = opts.channel_ids;
@@ -203,6 +196,16 @@ public:
         meta.chunks.reserve(total_chunks);
         uint64_t bytes_processed = 0;
         uint64_t deduplicated_bytes = 0;
+
+        // Structure to hold in-flight chunk upload state for pipelined uploads
+        struct PendingUpload {
+            ChunkInfo ci;
+            std::filesystem::path tmp_path;
+            int64_t target_channel;
+            uint64_t raw_chunk_size;
+            std::future<TelegramClient::FileSendResult> future;
+        };
+        std::vector<PendingUpload> in_flight_uploads;
 
         for (uint64_t chunk_idx = 0; chunk_idx < total_chunks; ++chunk_idx) {
             auto [current_offset, this_chunk_size] = chunk_ranges[chunk_idx];
@@ -312,12 +315,19 @@ public:
             ci.size = chunk_data.size();
             ci.hash = hash_data(chunk_data);
 
-            // Write chunk to temp file for TDLib upload
-            auto tmp = std::filesystem::temp_directory_path() /
-                std::format("tv_{}_{}_{}", meta.id, chunk_idx, std::rand());
+            // Write chunk to temp file for TDLib upload (F-7: safe temp —
+            // CSPRNG name, O_EXCL, 0600; was a predictable default-seed rand name)
+            std::filesystem::path tmp;
             {
-                std::ofstream f(tmp, std::ios::binary);
-                if (!f.write(reinterpret_cast<const char*>(chunk_data.data()), chunk_data.size())) {
+                auto t = create_unique_temp(std::filesystem::temp_directory_path(),
+                                            std::format("tv_{}_{}_", meta.id, chunk_idx));
+                if (!t) {
+                    spdlog::error("Failed to create temp chunk file");
+                    return false;
+                }
+                tmp = t->path;
+                if (!t->stream.write(reinterpret_cast<const char*>(chunk_data.data()),
+                                     static_cast<std::streamsize>(chunk_data.size()))) {
                     spdlog::error("Failed to write temp chunk file: {}", tmp.string());
                     std::filesystem::remove(tmp);
                     return false;
@@ -328,37 +338,56 @@ public:
             chunk_data.clear();
             chunk_data.shrink_to_fit();
 
-            if (cb) {
-                cb({bytes_processed, file_size,
-                    std::format("Uploading chunk {}/{}...", chunk_idx + 1, total_chunks), 0});
-            }
-
             int64_t target_channel = channel_id_;
             if (!shard_channel_ids_.empty()) {
                 target_channel = shard_channel_ids_[chunk_idx % shard_channel_ids_.size()];
             }
 
-            auto send_result = tg.send_file_with_id(target_channel, tmp.string(), meta_msg_id);
-            std::filesystem::remove(tmp);
+            auto launch_upload = [&](ChunkInfo chunk_info, std::filesystem::path path, int64_t channel, uint64_t raw_len) {
+                auto fut = tg.send_file_with_id_async(channel, path.string(), meta_msg_id);
+                in_flight_uploads.push_back({std::move(chunk_info), std::move(path), channel, raw_len, std::move(fut)});
+            };
 
-            if (send_result.message_id == 0) {
-                spdlog::error("Failed to upload chunk {}", chunk_idx);
-                return false;
-            }
+            launch_upload(std::move(ci), tmp, target_channel, this_chunk_size);
 
-            ci.message_id = send_result.message_id;
-            ci.file_id = send_result.file_id;
-            ci.channel_id = target_channel;
-            if (journal) {
-                journal->record_chunk(ci);
-                journal->save();
-            }
-            meta.chunks.push_back(std::move(ci));
-
-            bytes_processed += this_chunk_size;
             if (cb) {
                 cb({bytes_processed, file_size,
-                    std::format("Uploaded chunk {}/{}", chunk_idx + 1, total_chunks), 0});
+                    std::format("Uploading chunk {}/{} (pipelined)...", chunk_idx + 1, total_chunks), 0});
+            }
+
+            // Windowed concurrency: maintain up to 4 uploads in-flight simultaneously
+            constexpr size_t kMaxConcurrentUploads = 4;
+            while (in_flight_uploads.size() >= kMaxConcurrentUploads || (chunk_idx + 1 == total_chunks && !in_flight_uploads.empty())) {
+                auto& cur = in_flight_uploads.front();
+                auto send_result = cur.future.get();
+                std::filesystem::remove(cur.tmp_path);
+
+                if (send_result.message_id == 0) {
+                    spdlog::error("Failed to upload chunk {}", cur.ci.index);
+                    for (auto& remaining : in_flight_uploads) {
+                        try { remaining.future.wait_for(std::chrono::seconds(1)); } catch (...) {}
+                        std::filesystem::remove(remaining.tmp_path);
+                    }
+                    in_flight_uploads.clear();
+                    return false;
+                }
+
+                cur.ci.message_id = send_result.message_id;
+                cur.ci.file_id = send_result.file_id;
+                cur.ci.channel_id = cur.target_channel;
+                if (journal) {
+                    journal->record_chunk(cur.ci);
+                    journal->save();
+                }
+                bytes_processed += cur.raw_chunk_size;
+                meta.chunks.push_back(std::move(cur.ci));
+
+                if (cb) {
+                    cb({bytes_processed, file_size,
+                        std::format("Uploaded chunk {}/{}", meta.chunks.size(), total_chunks), 0});
+                }
+
+                in_flight_uploads.erase(in_flight_uploads.begin());
             }
         }
 
@@ -380,11 +409,17 @@ public:
                 manifest_data = encrypt_chunk(manifest_data, opts.password);
             }
 
-            auto manifest_tmp = std::filesystem::temp_directory_path() /
-                std::format("tv_manifest_{}_{}.zst", meta.id, std::rand());
+            std::filesystem::path manifest_tmp;
             {
-                std::ofstream mf(manifest_tmp, std::ios::binary);
-                if (!mf.write(reinterpret_cast<const char*>(manifest_data.data()), manifest_data.size())) {
+                auto t = create_unique_temp(std::filesystem::temp_directory_path(),
+                                            std::format("tv_manifest_{}_", meta.id), ".zst");
+                if (!t) {
+                    spdlog::error("Failed to create temp manifest file");
+                    return false;
+                }
+                manifest_tmp = t->path;
+                if (!t->stream.write(reinterpret_cast<const char*>(manifest_data.data()),
+                                     static_cast<std::streamsize>(manifest_data.size()))) {
                     spdlog::error("Failed to write temp manifest file: {}", manifest_tmp.string());
                     std::filesystem::remove(manifest_tmp);
                     return false;
@@ -455,6 +490,66 @@ public:
     }
 
     // ── Download pipeline (Atomic write with temporary swap) ────────
+    // ── F-12: the ONE chunk fetch + verify + decode sequence ─────────
+    // Every read path (pull, cat, read_first_chunk, read_byte_range)
+    // goes through these two helpers so the paths cannot drift again.
+    // fetch_chunk_ciphertext is the shared synchronous download prelude
+    // (pull keeps its async in-flight pipeline and only shares the
+    // decode half). A nullopt from fetch means a download *miss*
+    // (message/file unavailable) — callers keep their existing
+    // miss behaviour. A nullopt from decode_chunk_verified means the
+    // chunk FAILED verification or decoding — callers fail closed.
+    std::optional<std::vector<uint8_t>> fetch_chunk_ciphertext(const FileMetadata& meta, const ChunkInfo& ci) {
+        int64_t chunk_channel = (ci.channel_id != 0) ? ci.channel_id : channel_id_;
+        int64_t chunk_mid = (ci.message_id != 0) ? ci.message_id : meta.metadata_message_id;
+        if (!tg.download_file_by_message(chunk_channel, chunk_mid)) return std::nullopt;
+        auto msg = tg.get_message(chunk_channel, chunk_mid);
+        auto finfo = tg.get_file_info(msg.file_id);
+        if (!finfo || finfo->local_path.empty()) return std::nullopt;
+        std::ifstream f(finfo->local_path, std::ios::binary);
+        if (!f) return std::nullopt;
+        return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)),
+                                    std::istreambuf_iterator<char>());
+    }
+
+    // Verify + decode one chunk's ciphertext, in pull's order:
+    // (1) ciphertext hash vs ci.hash BEFORE decrypt (unconditional,
+    // exactly as pull has always done); (2) decrypt with the
+    // password overload + fallback salt (the dead master_key
+    // branch was removed by F-15a — it was unreachable, so this
+    // is exactly the live behaviour); (3) tolerant decompress;
+    // (4) plaintext hash vs ci.original_hash when one is stored
+    // (empty = legacy entry, nothing to check).
+    // Residual, stated honestly: the stored hashes live in metadata
+    // that is itself attacker-editable if the channel is compromised;
+    // this catches corruption and cross-file substitution against
+    // intact metadata. Channel-compromise integrity is F-15/F-16.
+    std::optional<std::vector<uint8_t>> decode_chunk_verified(
+        const FileMetadata& meta, const ChunkInfo& ci, const VaultOptions& opts,
+        std::span<const uint8_t> fallback_salt, std::vector<uint8_t> data)
+    {
+        if (hash_data(data) != ci.hash) {
+            spdlog::error("Cipher hash mismatch on chunk {}", ci.index);
+            return std::nullopt;
+        }
+        try {
+            if (meta.encrypted) {
+                data = decrypt_chunk(data, opts.password, fallback_salt);
+            }
+            if (meta.compressed) {
+                data = decompress_data_tolerant(data, true);
+            }
+        } catch (const std::exception& e) {
+            spdlog::error("Chunk {} decode failed: {}", ci.index, e.what());
+            return std::nullopt;
+        }
+        if (!ci.original_hash.empty() && hash_data(data) != ci.original_hash) {
+            spdlog::error("Original hash mismatch on chunk {}", ci.index);
+            return std::nullopt;
+        }
+        return data;
+    }
+
     bool pull(const std::string& vault_path, const std::string& output_path,
               const VaultOptions& opts, ProgressCallback cb)
     {
@@ -477,19 +572,60 @@ public:
         }
 
         auto output = output_path.empty() ? vault_path : output_path;
-        auto temp_output = output + ".tvt_tmp." + std::to_string(std::rand());
 
-        if (cb) cb({0, meta->size, "Downloading...", 0});
-
-        // Pre-allocate temporary output file
-        if (meta->size > 0) {
-            std::ofstream f(temp_output, std::ios::binary);
-            f.seekp(meta->size - 1);
-            f.put(0);
-            if (!f) {
-                spdlog::error("Failed to pre-allocate output file: {}", temp_output);
-                std::filesystem::remove(temp_output);
+        // F-19a: resume state. A previous pull of THIS file to THIS
+        // destination that stopped at the download stage left its
+        // temp file plus a PullJournal naming it. If both are
+        // present and the temp is full-size, resume into that temp:
+        // every journaled chunk region is re-hashed below and only
+        // the chunks that fail (or were never recorded) are
+        // downloaded. Anything stale — journal bound to another
+        // file, temp missing or wrong size — is discarded and the
+        // pull starts fresh.
+        std::string temp_output;
+        PullJournal journal;
+        bool resuming = false;
+        if (auto prior = PullJournal::load_for(output, meta->hash, meta->metadata_message_id)) {
+            std::error_code ec;
+            auto tsize = std::filesystem::file_size(prior->temp_path(), ec);
+            if (!ec && tsize == meta->size) {
+                journal = *prior;
+                temp_output = prior->temp_path();
+                resuming = true;
+                spdlog::info("Resuming download of {} from {}", vault_path, temp_output);
+            } else {
+                std::filesystem::remove(prior->temp_path(), ec);
+                prior->remove();
+            }
+        }
+        if (!resuming) {
+            // F-7: the pull temp is created safely (O_EXCL, 0600) in
+            // the destination directory; the flow below then follows
+            // the existing open-at-offset pattern on a file we
+            // created ourselves.
+            auto t = create_unique_temp_sibling(output, ".tvt_tmp.");
+            if (!t) {
+                spdlog::error("Failed to create temp output file next to: {}", output);
                 return false;
+            }
+            temp_output = t->path.string();
+            journal = PullJournal(output, temp_output, meta->hash,
+                                  meta->metadata_message_id, meta->size);
+            journal.save();
+
+            if (cb) cb({0, meta->size, "Downloading...", 0});
+
+            // Pre-allocate temporary output file
+            if (meta->size > 0) {
+                std::ofstream f(temp_output, std::ios::binary);
+                f.seekp(meta->size - 1);
+                f.put(0);
+                if (!f) {
+                    spdlog::error("Failed to pre-allocate output file: {}", temp_output);
+                    std::filesystem::remove(temp_output);
+                    journal.remove();
+                    return false;
+                }
             }
         }
 
@@ -498,70 +634,145 @@ public:
             reinterpret_cast<const uint8_t*>(salt_str.data()), salt_str.size());
 
         uint64_t total = 0;
-        for (auto& ci : meta->chunks) {
+
+        // F-19a: verify any journaled regions against the temp's
+        // actual bytes. A region counts as downloaded only when
+        // its recorded offset matches the chunk's and the re-hash
+        // of the region equals the recorded hash — a tampered or
+        // stale region is simply downloaded again.
+        std::vector<size_t> todo;
+        if (resuming) {
+            std::ifstream tf(temp_output, std::ios::binary);
+            for (size_t i = 0; i < meta->chunks.size(); ++i) {
+                const auto& ci = meta->chunks[i];
+                auto region = journal.region(i);
+                bool verified = false;
+                if (region && region->offset == ci.offset && tf) {
+                    std::vector<uint8_t> bytes(region->size);
+                    tf.seekg(static_cast<std::streamoff>(region->offset));
+                    tf.read(reinterpret_cast<char*>(bytes.data()),
+                            static_cast<std::streamsize>(bytes.size()));
+                    verified = tf.good() && hash_data(bytes) == region->plain_hash;
+                }
+                if (verified) {
+                    total += region->size;
+                } else {
+                    todo.push_back(i);
+                }
+            }
+            if (todo.size() < meta->chunks.size()) {
+                spdlog::info("Resume: {} of {} chunks already downloaded and verified",
+                             meta->chunks.size() - todo.size(), meta->chunks.size());
+            }
+        } else {
+            for (size_t i = 0; i < meta->chunks.size(); ++i) todo.push_back(i);
+        }
+
+        // Pipelined download: prefetch upcoming chunks asynchronously
+        struct InFlightDownload {
+            size_t chunk_idx;
+            int64_t chunk_channel;
+            int64_t chunk_mid;
+            std::future<bool> future;
+        };
+
+        std::vector<InFlightDownload> in_flight_downloads;
+        constexpr size_t kMaxConcurrentDownloads = 4;
+        size_t next_prefetch_pos = 0;
+
+        auto prefetch_next = [&]() {
+            while (in_flight_downloads.size() < kMaxConcurrentDownloads && next_prefetch_pos < todo.size()) {
+                size_t chunk_idx = todo[next_prefetch_pos];
+                const auto& ci = meta->chunks[chunk_idx];
+                int64_t chunk_channel = (ci.channel_id != 0) ? ci.channel_id : channel_id_;
+                int64_t chunk_mid = (ci.message_id != 0) ? ci.message_id : meta->metadata_message_id;
+                auto fut = tg.download_file_by_message_async(chunk_channel, chunk_mid);
+                in_flight_downloads.push_back({chunk_idx, chunk_channel, chunk_mid, std::move(fut)});
+                next_prefetch_pos++;
+            }
+        };
+
+        prefetch_next();
+
+        for (size_t todo_pos = 0; todo_pos < todo.size(); ++todo_pos) {
+            size_t chunk_idx = todo[todo_pos];
+            const auto& ci = meta->chunks[chunk_idx];
             if (cb) {
                 cb({total, meta->size,
                     std::format("Chunk {}/{}...", ci.index + 1, meta->chunks.size()), 0});
             }
 
-            int64_t chunk_channel = (ci.channel_id != 0) ? ci.channel_id : channel_id_;
-            int64_t chunk_mid = (ci.message_id != 0) ? ci.message_id : meta->metadata_message_id;
-            if (!tg.download_file_by_message(chunk_channel, chunk_mid)) {
-                spdlog::error("Failed to download chunk {}", ci.index);
-                std::filesystem::remove(temp_output);
-                return false;
+            // Ensure our target chunk is in-flight and wait for it
+            if (in_flight_downloads.empty() || in_flight_downloads.front().chunk_idx != chunk_idx) {
+                int64_t chunk_channel = (ci.channel_id != 0) ? ci.channel_id : channel_id_;
+                int64_t chunk_mid = (ci.message_id != 0) ? ci.message_id : meta->metadata_message_id;
+                auto fut = tg.download_file_by_message_async(chunk_channel, chunk_mid);
+                in_flight_downloads.insert(in_flight_downloads.begin(), {chunk_idx, chunk_channel, chunk_mid, std::move(fut)});
             }
 
-            auto msg = tg.get_message(chunk_channel, chunk_mid);
-            auto finfo = tg.get_file_info(msg.file_id);
-            if (!finfo || finfo->local_path.empty()) {
-                spdlog::error("Cannot locate downloaded file for chunk {}", ci.index);
-                std::filesystem::remove(temp_output);
-                return false;
-            }
+            auto cur = std::move(in_flight_downloads.front());
+            in_flight_downloads.erase(in_flight_downloads.begin());
 
-            std::ifstream f(finfo->local_path, std::ios::binary | std::ios::ate);
-            auto fsize = f.tellg();
-            f.seekg(0);
-            std::vector<uint8_t> data(fsize);
-            f.read(reinterpret_cast<char*>(data.data()), fsize);
-            f.close();
+            // Keep pipeline filled
+            prefetch_next();
 
-            // Verify cipher hash
-            if (hash_data(data) != ci.hash) {
-                spdlog::error("Cipher hash mismatch on chunk {}", ci.index);
-                std::filesystem::remove(temp_output);
-                return false;
-            }
-
-            // Decrypt
-            if (meta->encrypted) {
+            // F-19a: the per-chunk download (the prefetched future
+            // on the first attempt, synchronous re-downloads after
+            // it) runs under the configured retry policy. Download
+            // and locate failures are retryable; the verification
+            // failures below are not — a chunk that fails its
+            // hashes fails them again on every retry.
+            std::vector<uint8_t> data;
+            {
+                bool used_future = false;
                 try {
-                    data = decrypt_chunk(data, opts.password, fallback_salt);
+                    Retry retry(ConfigManager::instance().get().retry);
+                    auto rr = retry.execute([&]() -> std::vector<uint8_t> {
+                        bool ok = false;
+                        if (!used_future) {
+                            used_future = true;
+                            ok = cur.future.get();
+                        } else {
+                            ok = tg.download_file_by_message(cur.chunk_channel, cur.chunk_mid);
+                        }
+                        if (!ok) throw std::runtime_error("chunk download failed");
+                        auto msg = tg.get_message(cur.chunk_channel, cur.chunk_mid);
+                        auto finfo = tg.get_file_info(msg.file_id);
+                        if (!finfo || finfo->local_path.empty()) {
+                            throw std::runtime_error("cannot locate downloaded chunk file");
+                        }
+                        std::ifstream f(finfo->local_path, std::ios::binary | std::ios::ate);
+                        if (!f) throw std::runtime_error("cannot open downloaded chunk file");
+                        auto fsize = f.tellg();
+                        f.seekg(0);
+                        std::vector<uint8_t> bytes(fsize);
+                        f.read(reinterpret_cast<char*>(bytes.data()), fsize);
+                        if (f.bad()) throw std::runtime_error("short read on downloaded chunk file");
+                        return bytes;
+                    });
+                    data = std::move(rr.value);
                 } catch (const std::exception& e) {
-                    spdlog::error("Decryption failed on chunk {}: {}", ci.index, e.what());
-                    std::filesystem::remove(temp_output);
+                    spdlog::error("Failed to download chunk {} after retries: {}", ci.index, e.what());
+                    // Download-stage failure: the temp and journal
+                    // stay in place, so a re-run of the same pull
+                    // resumes where this one stopped.
                     return false;
                 }
             }
 
-            // Decompress (tolerant: legacy mis-flagged raw chunks pass through)
-            if (meta->compressed) {
-                try {
-                    data = decompress_data_tolerant(data, true);
-                } catch (const std::exception& e) {
-                    spdlog::error("Decompression failed on chunk {}: {}", ci.index, e.what());
-                    std::filesystem::remove(temp_output);
-                    return false;
-                }
-            }
-
-            // Verify original hash
-            if (!ci.original_hash.empty() && hash_data(data) != ci.original_hash) {
-                spdlog::error("Original hash mismatch on chunk {}", ci.index);
+            // Verify + decrypt + decompress + verify (F-12: the shared
+            // helper — same checks, same order, same failure handling
+            // as this block always had).
+            auto decoded = decode_chunk_verified(*meta, ci, opts, fallback_salt, std::move(data));
+            if (!decoded) {
+                // Corruption is not resumable state: drop the temp
+                // and the journal, exactly as pull has always
+                // dropped the temp on a verification failure.
                 std::filesystem::remove(temp_output);
+                journal.remove();
                 return false;
             }
+            data = std::move(*decoded);
 
             // Write chunk at offset in temporary file
             {
@@ -570,6 +781,11 @@ public:
                 out.write(reinterpret_cast<const char*>(data.data()), data.size());
             }
             total += data.size();
+
+            // F-19a: journal the completed region before moving
+            // on, so a stop after this chunk resumes after it.
+            journal.record_chunk(chunk_idx, ci.offset, data.size(), hash_data(data));
+            journal.save();
 
             if (cb) {
                 cb({total, meta->size,
@@ -586,21 +802,27 @@ public:
                 spdlog::error("File hash mismatch — download may be corrupted: computed {} != expected {}",
                               final_hash, meta->hash);
                 std::filesystem::remove(temp_output);
+                journal.remove();
                 return false;
             }
         }
 
-        // Atomically replace target destination
+        // Atomically replace target destination. The journal is
+        // removed exactly when the commit lands; if the commit
+        // itself fails, temp + journal stay — every chunk is
+        // already verified, so a re-run goes straight to commit.
         std::error_code ec;
         std::filesystem::rename(temp_output, output, ec);
         if (ec) {
-            std::filesystem::copy_file(temp_output, output, std::filesystem::copy_options::overwrite_existing, ec);
-            std::filesystem::remove(temp_output);
-            if (ec) {
-                spdlog::error("Failed to commit downloaded file: {}", ec.message());
+            std::error_code cec;
+            std::filesystem::copy_file(temp_output, output, std::filesystem::copy_options::overwrite_existing, cec);
+            if (cec) {
+                spdlog::error("Failed to commit downloaded file: {}", cec.message());
                 return false;
             }
+            std::filesystem::remove(temp_output);
         }
+        journal.remove();
 
         if (cb) cb({meta->size, meta->size, "Complete", 0});
         spdlog::info("Downloaded {} (verified)", output);
@@ -628,38 +850,14 @@ public:
             reinterpret_cast<const uint8_t*>(salt_str.data()), salt_str.size());
 
         for (auto& ci : meta->chunks) {
-            int64_t chunk_channel = (ci.channel_id != 0) ? ci.channel_id : channel_id_;
-            int64_t chunk_mid = (ci.message_id != 0) ? ci.message_id : meta->metadata_message_id;
-            if (!tg.download_file_by_message(chunk_channel, chunk_mid)) break;
-
-            auto msg = tg.get_message(chunk_channel, chunk_mid);
-            auto finfo = tg.get_file_info(msg.file_id);
-            if (!finfo || finfo->local_path.empty()) break;
-
-            std::ifstream f(finfo->local_path, std::ios::binary);
-            if (!f) break;
-
-            std::vector<uint8_t> file_data((std::istreambuf_iterator<char>(f)),
-                                            std::istreambuf_iterator<char>());
-
-            auto data = std::move(file_data);
-            if (meta->encrypted) {
-                try {
-                    data = decrypt_chunk(data, opts.password, fallback_salt);
-                } catch (const std::exception& e) {
-                    spdlog::error("Decryption failed for chunk {}: {}", ci.index, e.what());
-                    return false;
-                }
-            }
-
-            if (meta->compressed) {
-                try {
-                    data = decompress_data_tolerant(data, true);
-                } catch (const std::exception& e) {
-                    spdlog::error("Decompression failed for chunk {}: {}", ci.index, e.what());
-                    return false;
-                }
-            }
+            // Download miss: stop here, as before (partial output is
+            // inherent to streaming cat). Verification/decode failure:
+            // abort BEFORE this chunk's bytes are written (F-12).
+            auto cipher = fetch_chunk_ciphertext(*meta, ci);
+            if (!cipher) break;
+            auto decoded = decode_chunk_verified(*meta, ci, opts, fallback_salt, std::move(*cipher));
+            if (!decoded) return false;
+            auto& data = *decoded;
             std::cout.write(reinterpret_cast<const char*>(data.data()), data.size());
             if (!std::cout) {
                 spdlog::error("Write to stdout failed");
@@ -691,39 +889,9 @@ public:
             reinterpret_cast<const uint8_t*>(salt_str.data()), salt_str.size());
 
         auto& ci = meta->chunks[0];
-        int64_t chunk_channel = (ci.channel_id != 0) ? ci.channel_id : channel_id_;
-        int64_t chunk_mid = (ci.message_id != 0) ? ci.message_id : meta->metadata_message_id;
-        if (!tg.download_file_by_message(chunk_channel, chunk_mid)) return std::nullopt;
-
-        auto msg = tg.get_message(chunk_channel, chunk_mid);
-        auto finfo = tg.get_file_info(msg.file_id);
-        if (!finfo || finfo->local_path.empty()) return std::nullopt;
-
-        std::ifstream f(finfo->local_path, std::ios::binary);
-        if (!f) return std::nullopt;
-
-        std::vector<uint8_t> data((std::istreambuf_iterator<char>(f)),
-                                  std::istreambuf_iterator<char>());
-
-        if (meta->encrypted) {
-            try {
-                data = decrypt_chunk(data, opts.password, fallback_salt);
-            } catch (const std::exception& e) {
-                spdlog::error("Decryption failed for chunk 0: {}", e.what());
-                return std::nullopt;
-            }
-        }
-
-        if (meta->compressed) {
-            try {
-                data = decompress_data_tolerant(data, true);
-            } catch (const std::exception& e) {
-                spdlog::error("Decompression failed for chunk 0: {}", e.what());
-                return std::nullopt;
-            }
-        }
-
-        return data;
+        auto cipher = fetch_chunk_ciphertext(*meta, ci);
+        if (!cipher) return std::nullopt;
+        return decode_chunk_verified(*meta, ci, opts, fallback_salt, std::move(*cipher));
     }
 
     // ── Disaster Recovery (Rebuild index from channel messages) ──────
@@ -1017,11 +1185,7 @@ public:
             std::span<const uint8_t> fallback_salt(
                 reinterpret_cast<const uint8_t*>(salt_str.data()), salt_str.size());
             try {
-                if (password.empty() && have_key) {
-                    data = decrypt_chunk(data, std::span<const uint8_t>(master_key));
-                } else {
-                    data = decrypt_chunk(data, password, fallback_salt);
-                }
+                data = decrypt_chunk(data, password, fallback_salt);
             } catch (const std::exception& e) {
                 spdlog::error("Failed to decrypt manifest document: {}", e.what());
                 return false;
@@ -1210,38 +1374,16 @@ public:
             uint64_t chunk_start = ci.offset;
             if (chunk_start > end_byte) break;
 
-            int64_t chunk_channel = (ci.channel_id != 0) ? ci.channel_id : channel_id_;
-            int64_t chunk_mid = (ci.message_id != 0) ? ci.message_id : meta->metadata_message_id;
-            if (!tg.download_file_by_message(chunk_channel, chunk_mid)) continue;
-            auto msg = tg.get_message(chunk_channel, chunk_mid);
-            auto finfo = tg.get_file_info(msg.file_id);
-            if (!finfo || finfo->local_path.empty()) continue;
-
-            std::ifstream f(finfo->local_path, std::ios::binary);
-            if (!f) continue;
-            std::vector<uint8_t> cdata((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-
-            try {
-                if (meta->encrypted) {
-                    std::string pw = opts.password;
-                    if (pw.empty() && have_key) {
-                        cdata = decrypt_chunk(cdata, std::span<const uint8_t>(master_key));
-                    } else {
-                        cdata = decrypt_chunk(cdata, pw, fallback_salt);
-                    }
-                }
-                if (meta->compressed) {
-                    cdata = decompress_data_tolerant(cdata, true);
-                }
-            } catch (const std::exception& e) {
-                // Never let per-chunk crypto errors escape as uncaught
-                // exceptions (they aborted the HTTP stream thread via
-                // std::terminate). Log once and signal failure so the
-                // server returns HTTP 500 instead of core-dumping.
-                spdlog::error("Chunk {} decode failed (wrong password or corrupted data): {}",
-                              ci.index, e.what());
-                return std::nullopt;
-            }
+            // Download miss: skip this chunk, as before. Verification
+            // or decode failure: fail CLOSED for the whole range
+            // (F-12) — serving bytes from a substituted chunk is worse
+            // than the 500 this nullopt produces upstream; decode
+            // errors already took this path before F-12.
+            auto cipher = fetch_chunk_ciphertext(*meta, ci);
+            if (!cipher) continue;
+            auto decoded = decode_chunk_verified(*meta, ci, opts, fallback_salt, std::move(*cipher));
+            if (!decoded) return std::nullopt;
+            std::vector<uint8_t> cdata = std::move(*decoded);
 
             uint64_t pt_start = ci.offset;
             uint64_t pt_end = pt_start + cdata.size();
@@ -1274,7 +1416,7 @@ public:
 };
 
 // ── Public API ────────────────────────────────────────────────────────
-TeleVault::TeleVault(TelegramClient& tg) : impl_(std::make_unique<Impl>(tg)) {}
+TeleVault::TeleVault(ITelegramTransport& tg) : impl_(std::make_unique<Impl>(tg)) {}
 TeleVault::~TeleVault() = default;
 
 bool TeleVault::initialize(int64_t channel_id, bool low_resource) {

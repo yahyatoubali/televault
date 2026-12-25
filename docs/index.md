@@ -1,11 +1,11 @@
 # TeleVault
 
 **High-Performance Encrypted Cloud Storage on Telegram MTProto**  
-*Full Native C++23 Core • Military-Grade Zero-Trust Encryption • Multi-Gigabit Throughput*
+*Full Native C++23 Core • Client-Side AES-256-GCM Encryption • Multi-Gigabit Throughput*
 
 ---
 
-TeleVault transforms private Telegram channels into unlimited, zero-trust cloud storage. Plaintext files and passwords never leave your machine — data is compressed with Zstandard, encrypted with OpenSSL 3 AES-256-GCM, and verified with Blake3 cryptographic integrity before streaming directly over Telegram's native MTProto network via TDLib.
+TeleVault transforms private Telegram channels into unlimited encrypted cloud storage. File contents are encrypted on your machine before upload: each chunk is compressed with Zstandard, then encrypted with AES-256-GCM (OpenSSL) using a key derived from your vault password with Scrypt (N=131072, r=8, p=1) and a fresh random salt per chunk. Your password and your encryption keys never leave your machine, and Telegram never receives your file contents in plaintext. What Telegram — and anyone who can read your storage channel — *can* see is the vault's metadata: file names, sizes, timestamps, snapshot file paths, and the Blake3 hashes of both the ciphertext and the original plaintext, all stored as readable JSON in the channel's index and metadata messages. A channel reader can therefore list what you store and confirm whether a specific known file is in your vault, but cannot read any file's contents. Keeping your storage channel private is part of the security model, not an optional extra.
 
 ```bash
 # Instant install for x86_64 and ARM64 / aarch64
@@ -25,7 +25,7 @@ tvt push secret-archive.tar.gz
 | **Core Architecture** | Native ISO C++23 (`tv_core` / `tv_app`), compiled with GCC 14+ / Clang 18+ |
 | **Network Protocol** | Native Telegram MTProto via TDLib v1.8.0+ |
 | **Encryption** | OpenSSL 3 AES-256-GCM (256-bit key, 12-byte random nonce, 16-byte auth tag) |
-| **Key Derivation** | Argon2id & PBKDF2 with dual-salt backward-compatible negotiation |
+| **Key Derivation** | Scrypt (N=2^17, r=8, p=1), fresh random salt per chunk; older chunk formats remain readable |
 | **Integrity Verification** | Multithreaded Blake3 (chunk-level and full-file verification) |
 | **Compression** | Zstandard level 3 (intelligent media type detection & bypass) |
 | **Chunking Engine** | Memory-bounded streaming chunker (default 256 MB, low-resource 32 MB) |
@@ -38,9 +38,9 @@ tvt push secret-archive.tar.gz
 
 ## Key Capabilities
 
-=== "Zero-Trust Security"
+=== "Client-Side Encryption"
     - **Client-Side Encryption**: AES-256-GCM with a random 12-byte nonce per chunk.
-    - **Dual-Salt Derivation**: Eliminates protocol lock-in with seamless backward compatibility.
+    - **Per-chunk salted Scrypt derivation**: every chunk's key is derived from your password with its own random salt.
     - **Integrity Guarantee**: Every chunk has a Blake3 hash verified before and after upload.
 
 === "Multi-Gigabit Throughput"
