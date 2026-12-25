@@ -227,18 +227,31 @@ class Tui:
 
     def click_when_rendered(self, needle, timeout=15):
         """Poll the screen model until `needle` is findable, then
-        click it. click() reads the model once after a fixed
-        0.3 s settle; when the target is painted by a preceding
-        transition (a view switch, a modal's first frame), that
-        single read can land mid-paint — the same genus as
-        wait_text (remedy battery: s06's click on the re-trashed
-        row failed 'not on screen' after wait_text had already
-        seen the name elsewhere on the grid). A target that
-        never renders still fails, at the bound."""
+        click at the coordinates the poll found. click() reads the
+        model once after a fixed 0.3 s settle; when the target is
+        painted by a preceding transition (a view switch, a modal's
+        first frame), that single read can land mid-paint — the
+        same genus as wait_text (remedy battery: s06's click on the
+        re-trashed row failed 'not on screen' after wait_text had
+        already seen the name elsewhere on the grid). A target that
+        never renders still fails, at the bound.
+
+        The click uses the poll's own position and does NOT
+        delegate to click(): the delegation re-read the model after
+        click()'s fixed settle, so a transition covering the target
+        inside that settle (a modal opening or closing) raised
+        'not on screen' for a target the poll had just verified —
+        the 15 s bound never engaged (darwin attempt 3, s06: raised
+        at 0.24 s, the captured frame a Confirm/Cancel dialog over
+        the file rows). Between this helper's find and its send no
+        pump intervenes, so the model cannot change in between; the
+        coordinates sent are exactly the ones the poll verified."""
         deadline = time.monotonic() + timeout
         while True:
-            if self.screen.find(needle):
-                self.click(needle)
+            pos = self.screen.find(needle)
+            if pos:
+                x, y = pos[0] + 1, pos[1] + 1  # SGR coords are 1-based
+                self.send(f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
                 return
             if time.monotonic() >= deadline:
                 raise PtyFailure(
