@@ -510,24 +510,48 @@ def s04b_upload_reopen(binary):
     t.send("\r")
     t.expect_screen("[7/7 items]", timeout=20)
     # Download modal, second open: the destination input must
-    # accept typing too (same construction, same fix).
+    # accept typing too (same construction, same fix). The reopen
+    # is VERIFIED, not assumed (QA rework, Dec 2026 — the blind
+    # form failed on darwin in both executions that reached it,
+    # and its Linux passes never proved a reopen happened):
+    #  * The close is sent as "\x1b\x1b" — the input form the top
+    #    handler explicitly accepts as a modal close. A lone Esc
+    #    byte sits pending in FTXUI's input parser until its
+    #    ~50 ms timeout flush, and any byte sent inside that
+    #    window merges with it into an unrecognised Special that
+    #    every handler drops: the close, and the byte, are both
+    #    eaten. This scenario's settles are pump() calls, which
+    #    do not elapse real time, so the blind form's Esc and 'd'
+    #    merged routinely — on Linux the modal usually never
+    #    closed at all, and the "second open" typing was graded
+    #    against the still-open first modal.
+    #  * The close is verified by its stream signature: the main
+    #    view's items count arriving in output produced AFTER the
+    #    close was sent. (The screen model cannot sign a close —
+    #    it retains the modal's frame after the app has closed
+    #    it; probe-verified against the behavioural read.) If the
+    #    signature never arrives, the failure attributes to the
+    #    close itself, here, not to a downstream echo poll.
+    #  * The typing uses the file's verified discipline
+    #    (type_verified_new_output): the head's echo in new
+    #    output gates the send, so a focus state other than the
+    #    destination input fails AT the send, attributed.
     t.expect_screen("File Inspector:")
     t.send("d")
     t.expect_screen("Download & Decrypt")
-    t.send("\x1b")  # Esc closes (top-level modal handling)
-    t.pump(0.4)
-    t.send("d")
-    t.expect_screen("Download & Decrypt")
-    t.pump(0.6)
     mark = len(t.session.output)
-    t.send("zzmark")
-    deadline = time.monotonic() + 15.0  # echo bound: see type_verified
+    t.send("\x1b\x1b")  # the close form the top handler accepts
+    deadline = time.monotonic() + 15.0
     while time.monotonic() < deadline:
-        if b"zzmark" in bytes(t.session.output[mark:]):
+        if b"[7/7 items]" in bytes(t.session.output[mark:]):
             break
         t.pump(0.25)
     else:
-        raise PtyFailure("download destination input did not echo typing on its second open")
+        raise PtyFailure("download modal did not close on Escape "
+                         "(no main-view frame in new output)")
+    t.send("d")
+    t.expect_screen("Download & Decrypt")
+    type_verified_new_output(t, "zzmark")
     t.send("\x1b")
     t.quit()
 
