@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/github/v/release/yahyatoubali/televault?style=flat-square&label=version" alt="version">
+  <img src="https://img.shields.io/github/v/release/yahyatoubali/televault?style=flat-square&label=stable" alt="version">
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license">
   <img src="https://img.shields.io/badge/C++-23-yellow?style=flat-square" alt="cpp">
   <img src="https://img.shields.io/badge/os-Linux%20%7C%20macOS-informational?style=flat-square" alt="os">
@@ -21,6 +21,10 @@
   <strong>Zero servers. Zero cloud subscriptions. Your keys stay yours.</strong>
 </p>
 
+**Status:** The latest stable release is **v4.0.3**, and the install instructions
+below install that stable release. **v4.1.0-beta.1** is a pre-release for testing;
+its known limitations are stated plainly in its release notes.
+
 <p align="center">
   <a href="https://yahyatoubali.github.io/televault/">📖 Official Docs</a>
   <span>&nbsp;·&nbsp;</span>
@@ -39,17 +43,17 @@
 
 ## Why TeleVault?
 
-| Feature | TeleVault v4.0.3 | Traditional Cloud Storage |
+| Feature | TeleVault (stable v4.0.3) | Traditional Cloud Storage |
 |---|---|---|
 | **Cost** | 100% Free (your Telegram account) | $5 - $30 / month |
-| **Storage Limit** | Unlimited | 15 GB - 2 TB |
+| **Storage Limit** | No quota set by TeleVault; Telegram's own limits apply | 15 GB - 2 TB |
 | **Encryption** | Client-side AES-256-GCM | Server-side or unencrypted |
 | **Trust Model** | You hold the password and keys; Telegram stores ciphertext plus readable metadata (names, sizes, hashes) — see Security Model | Trust the provider |
 | **File Chunking** | Multi-threaded Blake3-verified streams | Black-box uploads |
 | **Throughput** | Native C++23 / TDLib MTProto engine | Browser / Python wrappers |
 | **Snapshot Backups** | Isolated GFS retention engine | Expensive snapshot add-ons |
 
-TeleVault turns a **private Telegram channel** into an encrypted, unlimited cloud storage drive. No local database is needed — everything lives as pinned index messages and reply chains in the channel. File contents are encrypted on your machine before upload: each chunk is compressed with Zstandard, then encrypted with AES-256-GCM (OpenSSL) using a key derived from your vault password with Scrypt (N=131072, r=8, p=1) and a fresh random salt per chunk. Your password and your encryption keys never leave your machine, and Telegram never receives your file contents in plaintext. What Telegram — and anyone who can read your storage channel — *can* see is the vault's metadata: file names, sizes, timestamps, snapshot file paths, and the Blake3 hashes of both the ciphertext and the original plaintext, all stored as readable JSON in the channel's index and metadata messages. A channel reader can therefore list what you store and confirm whether a specific known file is in your vault, but cannot read any file's contents. Keeping your storage channel private is part of the security model, not an optional extra.
+TeleVault turns a **private Telegram channel** into an encrypted cloud storage drive. No local database is needed — everything lives as pinned index messages and reply chains in the channel. File contents are encrypted on your machine before upload: each chunk is compressed with Zstandard, then encrypted with AES-256-GCM (OpenSSL) using a key derived from your vault password with Scrypt (N=131072, r=8, p=1) and a fresh random salt per chunk. Your password and your encryption keys never leave your machine, and Telegram never receives your file contents in plaintext. What Telegram — and anyone who can read your storage channel — *can* see is the vault's metadata: file names, sizes, timestamps, snapshot file paths, and the Blake3 hashes of both the ciphertext and the original plaintext, all stored as readable JSON in the channel's index and metadata messages. A channel reader can therefore list what you store and confirm whether a specific known file is in your vault, but cannot read any file's contents. Keeping your storage channel private is part of the security model, not an optional extra.
 
 ---
 
@@ -289,7 +293,7 @@ Uploaded via TDLib MTProto directly to private storage channel
 ```bash
 git clone https://github.com/yahyatoubali/televault.git
 cd televault
-git checkout dev
+git checkout main
 
 # Build and run tests
 cmake -B build -DCMAKE_BUILD_TYPE=Debug -DTV_BUILD_TESTS=ON
@@ -297,7 +301,7 @@ cmake --build build -j$(nproc)
 ctest --test-dir build --output-on-failure
 ```
 
-All contributions and PRs target the `dev` branch. `main` is reserved for tagged releases.
+All contributions and PRs target the `main` branch.
 
 ---
 
