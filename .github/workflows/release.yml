@@ -24,7 +24,7 @@ jobs:
             runner: ubuntu-24.04-arm
           - os: darwin
             arch: arm64
-            runner: macos-14
+            runner: macos-15
           - os: darwin
             arch: x86_64
             runner: macos-15-intel
@@ -40,11 +40,13 @@ jobs:
         run: |
           TAG_NAME="${GITHUB_REF#refs/tags/}"
           VERSION="${TAG_NAME#v}"
+          VERSION_BASE="${VERSION%%-*}"
           echo "tag=${TAG_NAME}" >> $GITHUB_OUTPUT
           echo "version=${VERSION}" >> $GITHUB_OUTPUT
+          echo "version_base=${VERSION_BASE}" >> $GITHUB_OUTPUT
 
       - name: Check Version Consistency (F-18)
-        run: ./scripts/check_version_consistency.sh "${{ steps.vars.outputs.version }}"
+        run: ./scripts/check_version_consistency.sh "${{ steps.vars.outputs.version_base }}"
 
       - name: Install Dependencies (Linux)
         if: matrix.os == 'linux'
@@ -102,6 +104,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: televault-${{ steps.vars.outputs.tag }}-${{ matrix.os }}-${{ matrix.arch }}
+          retention-days: 7
           path: |
             dist/*.tar.gz
             dist/*.sha256
@@ -119,11 +122,13 @@ jobs:
         run: |
           TAG_NAME="${GITHUB_REF#refs/tags/}"
           VERSION="${TAG_NAME#v}"
+          VERSION_BASE="${VERSION%%-*}"
           echo "tag=${TAG_NAME}" >> $GITHUB_OUTPUT
           echo "version=${VERSION}" >> $GITHUB_OUTPUT
+          echo "version_base=${VERSION_BASE}" >> $GITHUB_OUTPUT
 
       - name: Check Version Consistency (F-18)
-        run: ./scripts/check_version_consistency.sh "${{ steps.vars.outputs.version }}"
+        run: ./scripts/check_version_consistency.sh "${{ steps.vars.outputs.version_base }}"
 
       - name: Download macOS Artifacts
         uses: actions/download-artifact@v4
@@ -154,6 +159,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: televault-${{ steps.vars.outputs.tag }}-darwin-universal
+          retention-days: 7
           path: |
             dist/*.tar.gz
             dist/*.sha256
@@ -165,6 +171,12 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+
+      - name: Parse Release Tag
+        id: vars
+        run: |
+          TAG_NAME="${GITHUB_REF#refs/tags/}"
+          echo "tag=${TAG_NAME}" >> $GITHUB_OUTPUT
 
       - name: Download Artifacts
         uses: actions/download-artifact@v4
@@ -189,7 +201,7 @@ jobs:
             release-assets/*
           generate_release_notes: true
           draft: false
-          prerelease: false
+          prerelease: ${{ contains(steps.vars.outputs.tag, '-') }}
 
       - name: Formula Update Checklist (manual step, F-18)
         run: |
