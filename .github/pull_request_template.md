@@ -11,9 +11,9 @@ Brief description of what this PR does and why.
 
 ## Checklist
 
-- [ ] Branch is based on `dev` (not `main`)
-- [ ] All tests pass: `pytest tests/ -v`
-- [ ] Lint passes: `ruff check src/televault/`
+- [ ] Branch is based on `main` (the trunk)
+- [ ] Build passes: `cmake -B build -DCMAKE_BUILD_TYPE=Debug -DTV_BUILD_TESTS=ON && cmake --build build -j$(nproc)`
+- [ ] All tests pass: `ctest --test-dir build --output-on-failure`
 - [ ] New code includes tests (if applicable)
 - [ ] Bug fixes include a test that verifies the fix (if applicable)
 
