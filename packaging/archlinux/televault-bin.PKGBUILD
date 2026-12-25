@@ -1,6 +1,6 @@
 # Maintainer: Yahya Toubali <yahya@yahyatoubali.me>
 pkgname=televault-bin
-pkgver=4.0.3
+pkgver=4.1.0
 pkgrel=1
 pkgdesc="End-to-end encrypted cloud filesystem backed by unlimited Telegram storage (pre-compiled binary)"
 arch=('x86_64' 'aarch64')
