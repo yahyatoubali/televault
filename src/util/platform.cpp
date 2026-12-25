@@ -75,7 +75,6 @@ std::string get_temp_dir() {
 }
 
 std::optional<std::string> read_secret_line(std::string_view prompt) {
-    std::cout << prompt << std::flush;
 #ifndef _WIN32
     const bool tty = ::isatty(STDIN_FILENO) != 0;
     termios saved {};
@@ -112,6 +111,10 @@ std::optional<std::string> read_secret_line(std::string_view prompt) {
         }
     } guard{echo_off, hin, saved_mode};
 #endif
+    // Finding 3: the prompt is printed only after echo is off. Printing it
+    // first opened a window in which input arriving before the tcsetattr
+    // (fast typing, paste, a harness writing at the prompt) echoed in clear.
+    std::cout << prompt << std::flush;
     std::string line;
     if (!std::getline(std::cin, line)) {
         return std::string{}; // EOF: empty (guard restores echo)
