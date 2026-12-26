@@ -10,7 +10,7 @@ scenario; the 5x repeat discipline applies at gate runs.
 
 Scenarios: s01_name_column, s02_auth_buttons, s04_upload, s05_download,
 s06_trash_lifecycle, s08b_resize_during_transfer, s09_boundary_40x10,
-s11_invalid_path.
+s11_invalid_path, s04c_upload_qpath.
 """
 
 import codecs
@@ -779,6 +779,7 @@ SCENARIOS = {
     "s02_auth_buttons": s02_auth_buttons,
     "s04_upload": s04_upload,
     "s04b_upload_reopen": s04b_upload_reopen,
+    "s04c_upload_qpath": s04c_upload_qpath,
     "s05_download": s05_download,
     "s06_trash_lifecycle": s06_trash_lifecycle,
     "s08b_resize_during_transfer": s08b_resize_during_transfer,
