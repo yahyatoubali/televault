@@ -180,6 +180,7 @@ endif()
 # take effect where both are present.
 if(TV_BUILD_TUI)
 foreach(scen s01_name_column s02_auth_buttons s04_upload s04b_upload_reopen
+             s04c_upload_qpath
              s05_download s06_trash_lifecycle s08b_resize_during_transfer
              s09_boundary_40x10 s11_invalid_path)
     add_test(NAME pty_${scen}

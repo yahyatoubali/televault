@@ -10,7 +10,7 @@ scenario; the 5x repeat discipline applies at gate runs.
 
 Scenarios: s01_name_column, s02_auth_buttons, s04_upload, s05_download,
 s06_trash_lifecycle, s08b_resize_during_transfer, s09_boundary_40x10,
-s11_invalid_path.
+s11_invalid_path, s04c_upload_qpath.
 """
 
 import codecs
@@ -454,6 +454,47 @@ def s04_upload(binary):
     t.quit()
 
 
+def s04c_upload_qpath(binary):
+    """Standing regression for the counted miss (B-2, closed
+    26 Dec 2026): the counted route — s04's first-upload
+    activation exactly — with a typed path that deliberately
+    contains 'q'.
+
+    The mechanism (characterisation in
+    runs/2026-12-26-b2-characterisation/): on the pre-F-30 code
+    the root CatchEvent's modal branch consumed a typed
+    'q'/'Q' under any open modal and called screen.Exit()
+    before the character reached the focused Input. The
+    counted route typed the harness's randomised temp path
+    into the Upload modal; ~1 session in 5 drew a 'q' in the
+    tempdir suffix, the process exited cleanly (code 0) as the
+    queue drained, and every later Tab went into a dead
+    process — the ~23% counted miss, misread for weeks as a
+    traversal stall. F-30's rework of that branch is the
+    remedy.
+
+    This scenario makes the trigger deterministic: the upload
+    file lives in a workdir subdirectory named "qdir", so the
+    typed path contains 'q' by construction in every session.
+    A single run is therefore a complete regression test: on
+    an un-remedied binary the activation never completes
+    ([6/6 items] never appears — the process has exited); on
+    the remedied tree the 'q' lands as ordinary input content
+    and the upload completes.
+    """
+    t = Tui(binary)
+    t.expect_screen("[5/5 items]")
+    qdir = os.path.join(t.workdir, "qdir")
+    os.makedirs(qdir, exist_ok=True)
+    p1 = os.path.join(qdir, "upload_one.txt")
+    with open(p1, "w") as f:
+        f.write("first upload payload\n")
+    _open_upload_with_path(t, p1)
+    t.send("\r")
+    t.expect_screen("[6/6 items]", timeout=20)
+    t.quit()
+
+
 def type_verified_new_output(t, s):
     """type_verified, but the echo check searches only output
     produced AFTER typing started. QA's discrimination found the
@@ -738,6 +779,7 @@ SCENARIOS = {
     "s02_auth_buttons": s02_auth_buttons,
     "s04_upload": s04_upload,
     "s04b_upload_reopen": s04b_upload_reopen,
+    "s04c_upload_qpath": s04c_upload_qpath,
     "s05_download": s05_download,
     "s06_trash_lifecycle": s06_trash_lifecycle,
     "s08b_resize_during_transfer": s08b_resize_during_transfer,
