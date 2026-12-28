@@ -1,0 +1,42 @@
+name: Diag Intel Clean Arm (corrected hide)
+
+on:
+  push:
+    branches: [diag/darwin-asset-check]
+    paths: ['.github/workflows/diag-assets3.yml']
+
+jobs:
+  intel-clean:
+    name: Intel clean arm (macos-15-intel)
+    runs-on: macos-15-intel
+    steps:
+      - name: Download the x86_64 assets, hide the dependency prefixes by rename, assert, execute
+        run: |
+          set +e
+          sw_vers; uname -m
+          mkdir -p "$RUNNER_TEMP/a3" && cd "$RUNNER_TEMP/a3"
+          for spec in "v4.0.3 televault-v4.0.3-darwin-x86_64.tar.gz 2e571d526041360b60b114d73937485d5b7c1402689204fe456cf312e014f2b3" "v4.1.0-beta.1 televault-v4.1.0-beta.1-darwin-x86_64.tar.gz 0406e7ea54a280243dfacafbaf8a9bd3110f2993dc25656453059a97104133ae" "v4.0.3 televault-v4.0.3-darwin-universal.tar.gz 9201a72b6625e422215b32b24922da8039aaa3605fd121ea127945f10961c187" "v4.1.0-beta.1 televault-v4.1.0-beta.1-darwin-universal.tar.gz 32a973bef1b51e8fe77b84bb60321c9608a1a95c518060324e94bc5b355c20b4"; do
+            set -- $spec
+            curl -fsSL -o "$2" "https://github.com/yahyatoubali/televault/releases/download/$1/$2"
+            shasum -a 256 "$2"; echo "expected: $3"
+            mkdir -p "x-$2" && tar -xzf "$2" -C "x-$2"
+          done
+          echo "=== HIDING the two dependency prefixes (same-directory rename) ==="
+          sudo mv /usr/local/opt/zstd /usr/local/opt/zstd.hidden; echo "zstd rename exit: $?"
+          sudo mv /usr/local/opt/openssl@3 /usr/local/opt/openssl@3.hidden; echo "openssl rename exit: $?"
+          echo "--- existence assertions on the exact load paths ---"
+          for p in /usr/local/opt/zstd/lib/libzstd.1.dylib /usr/local/opt/openssl@3/lib/libssl.3.dylib /usr/local/opt/openssl@3/lib/libcrypto.3.dylib; do
+            if [ -e "$p" ]; then echo "STILL PRESENT: $p"; else echo "ABSENT (as required): $p"; fi
+          done
+          echo "=== EXECUTE (clean arm, asserted) ==="
+          for d in x-*/; do
+            bin=$(find "$d" -type f -name televault | head -1)
+            echo "=================================================="
+            echo "EXECUTE: $bin --version"
+            "$bin" --version
+            echo "EXIT STATE: $?"
+          done
+          sudo mv /usr/local/opt/zstd.hidden /usr/local/opt/zstd
+          sudo mv /usr/local/opt/openssl@3.hidden /usr/local/opt/openssl@3
+          echo "prefixes restored"
+          echo "INTEL CLEAN ARM (CORRECTED) DONE"
