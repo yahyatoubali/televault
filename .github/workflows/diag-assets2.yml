@@ -1,0 +1,71 @@
+name: Diag Shipped Darwin Assets — Intel and Universal
+
+on:
+  push:
+    branches: [diag/darwin-asset-check]
+    paths: ['.github/workflows/diag-assets2.yml']
+
+jobs:
+  asset-check:
+    name: Assets (${{ matrix.label }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macos-15-intel (native x86_64)
+            runner: macos-15-intel
+            assets: |
+              v4.0.3 televault-v4.0.3-darwin-x86_64.tar.gz 2e571d526041360b60b114d73937485d5b7c1402689204fe456cf312e014f2b3
+              v4.1.0-beta.1 televault-v4.1.0-beta.1-darwin-x86_64.tar.gz 0406e7ea54a280243dfacafbaf8a9bd3110f2993dc25656453059a97104133ae
+              v4.0.3 televault-v4.0.3-darwin-universal.tar.gz 9201a72b6625e422215b32b24922da8039aaa3605fd121ea127945f10961c187
+              v4.1.0-beta.1 televault-v4.1.0-beta.1-darwin-universal.tar.gz 32a973bef1b51e8fe77b84bb60321c9608a1a95c518060324e94bc5b355c20b4
+          - label: macos-15 arm64 (universal, arm64 slice)
+            runner: macos-15
+            assets: |
+              v4.0.3 televault-v4.0.3-darwin-universal.tar.gz 9201a72b6625e422215b32b24922da8039aaa3605fd121ea127945f10961c187
+    steps:
+      - name: Runner identity
+        run: |
+          sw_vers
+          uname -m
+      - name: Download, verify, linkage, execute (present), execute (clean arm)
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/assets" && cd "$RUNNER_TEMP/assets"
+          echo "${{ matrix.assets }}" | while read -r tag asset want; do
+            [ -z "$tag" ] && continue
+            echo "=================================================="
+            echo "ASSET: $asset (release $tag)"
+            echo "=================================================="
+            curl -fsSL -o "$asset" "https://github.com/yahyatoubali/televault/releases/download/$tag/$asset"
+            echo "download exit: $?"
+            shasum -a 256 "$asset"
+            echo "expected sha256: $want"
+            mkdir -p "x-$asset" && tar -xzf "$asset" -C "x-$asset"
+            bin=$(find "x-$asset" -type f -name televault | head -1)
+            echo "binary: $bin"
+            file "$bin"
+            echo "--- otool -L ---"
+            otool -L "$bin"
+            echo "--- rpaths ---"
+            otool -l "$bin" | grep -A2 LC_RPATH
+            echo "--- build version / min OS ---"
+            otool -l "$bin" | grep -A4 -E "LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX"
+            echo "--- EXECUTE (libraries present) ---"
+            "$bin" --version; echo "EXIT STATE: $?"
+          done
+          echo "=== CLEAN ARM: hiding Homebrew prefixes ==="
+          if [ -d /opt/homebrew ]; then sudo mv /opt/homebrew /opt/homebrew.hidden; echo "hid /opt/homebrew"; fi
+          if [ -d /usr/local/Homebrew ] || [ -f /usr/local/bin/brew ]; then sudo mv /usr/local /usr/local.hidden; echo "hid /usr/local"; fi
+          cd "$RUNNER_TEMP/assets"
+          for d in x-*/; do
+            bin=$(find "$d" -type f -name televault | head -1)
+            echo "=================================================="
+            echo "EXECUTE (clean arm): $bin --version"
+            "$bin" --version
+            echo "EXIT STATE: $?"
+          done
+          if [ -d /opt/homebrew.hidden ]; then sudo mv /opt/homebrew.hidden /opt/homebrew; echo "restored /opt/homebrew"; fi
+          if [ -d /usr/local.hidden ]; then sudo mv /usr/local.hidden /usr/local; echo "restored /usr/local"; fi
+          echo "INTEL/UNIVERSAL ARM DONE"
