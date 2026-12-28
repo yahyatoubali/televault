@@ -1,0 +1,43 @@
+name: Diag macOS-15 Second Reading
+
+on:
+  push:
+    branches: [diag/darwin-asset-check]
+    paths: ['.github/workflows/diag-assets4.yml']
+
+jobs:
+  macos15:
+    name: Assets (macos-15, second reading)
+    runs-on: macos-15
+    steps:
+      - name: Download, linkage, execute present, execute clean arm
+        run: |
+          set +e
+          sw_vers; uname -m
+          mkdir -p "$RUNNER_TEMP/a4" && cd "$RUNNER_TEMP/a4"
+          for spec in "v4.0.3 televault-v4.0.3-darwin-arm64.tar.gz de3a67653f091f2cb4d9e94fe59783c13da7d9b63be8a5a0803966447e59912c" "v4.1.0-beta.1 televault-v4.1.0-beta.1-darwin-arm64.tar.gz 1168e06450024334c5d0a792acc58b60c6d614900ed489d7c4d5e67a492f363f" "v4.1.0-beta.1 televault-v4.1.0-beta.1-darwin-universal.tar.gz 32a973bef1b51e8fe77b84bb60321c9608a1a95c518060324e94bc5b355c20b4"; do
+            set -- $spec
+            echo "=================================================="
+            echo "ASSET: $2 (release $1)"
+            curl -fsSL -o "$2" "https://github.com/yahyatoubali/televault/releases/download/$1/$2"
+            shasum -a 256 "$2"; echo "expected: $3"
+            mkdir -p "x-$2" && tar -xzf "$2" -C "x-$2"
+            bin=$(find "x-$2" -type f -name televault | head -1)
+            file "$bin"
+            echo "--- otool -L ---"; otool -L "$bin"
+            echo "--- EXECUTE (libraries present) ---"
+            "$bin" --version; echo "EXIT STATE: $?"
+          done
+          echo "=== CLEAN ARM ==="
+          sudo mv /opt/homebrew /opt/homebrew.hidden; echo "hide exit: $?"
+          for p in /opt/homebrew/opt/zstd/lib/libzstd.1.dylib /opt/homebrew/opt/openssl@3/lib/libssl.3.dylib; do
+            if [ -e "$p" ]; then echo "STILL PRESENT: $p"; else echo "ABSENT (as required): $p"; fi
+          done
+          for d in x-*/; do
+            bin=$(find "$d" -type f -name televault | head -1)
+            echo "=================================================="
+            echo "EXECUTE (clean arm): $bin --version"
+            "$bin" --version; echo "EXIT STATE: $?"
+          done
+          sudo mv /opt/homebrew.hidden /opt/homebrew; echo "restored"
+          echo "MACOS-15 SECOND READING DONE"
