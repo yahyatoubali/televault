@@ -17,46 +17,74 @@ jobs:
         run: |
           sw_vers
           uname -m
-      - name: Download, verify, execute and characterise each shipped asset
+          echo "Homebrew present: $(ls -d /opt/homebrew 2>/dev/null || echo none)"
+      - name: Download and verify the three shipped assets
         run: |
           set +e
-          check_asset() {
-            local tag="$1" asset="$2" want="$3"
+          mkdir -p "$RUNNER_TEMP/assets" && cd "$RUNNER_TEMP/assets"
+          dl() {
+            curl -fsSL -o "$2" "https://github.com/yahyatoubali/televault/releases/download/$1/$2"
+            echo "download $2 exit: $?"
+            shasum -a 256 "$2"
+            echo "expected sha256: $3"
+            mkdir -p "x-$2" && tar -xzf "$2" -C "x-$2"
+          }
+          dl v4.0.3 televault-v4.0.3-darwin-arm64.tar.gz de3a67653f091f2cb4d9e94fe59783c13da7d9b63be8a5a0803966447e59912c
+          dl v4.1.0-beta.1 televault-v4.1.0-beta.1-darwin-arm64.tar.gz 1168e06450024334c5d0a792acc58b60c6d614900ed489d7c4d5e67a492f363f
+          dl v4.1.0-beta.1 televault-v4.1.0-beta.1-darwin-universal.tar.gz 32a973bef1b51e8fe77b84bb60321c9608a1a95c518060324e94bc5b355c20b4
+      - name: Linkage read per asset (the decisive artefact)
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/assets"
+          for d in x-*/; do
+            bin=$(find "$d" -type f -name televault | head -1)
             echo "=================================================="
-            echo "ASSET: $asset (release $tag)"
+            echo "LINKAGE: $bin"
             echo "=================================================="
-            local dir="$RUNNER_TEMP/$asset"
-            mkdir -p "$dir" && cd "$dir"
-            curl -fsSL -o "$asset" "https://github.com/yahyatoubali/televault/releases/download/$tag/$asset"
-            echo "download exit: $?"
-            shasum -a 256 "$asset"
-            echo "expected sha256: $want"
-            tar -xzf "$asset"
-            echo "--- contents ---"
-            ls -la
-            local bin
-            bin=$(find . -type f -name televault | head -1)
-            echo "binary: $bin"
             file "$bin"
             echo "--- otool -L ---"
             otool -L "$bin"
+            echo "--- rpaths ---"
+            otool -l "$bin" | grep -A2 LC_RPATH
             echo "--- build version / min OS ---"
             otool -l "$bin" | grep -A4 -E "LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX"
             echo "--- codesign ---"
             codesign -dvv "$bin" 2>&1 | head -6
-            echo "--- EXECUTE: $bin --version ---"
-            "$bin" --version > version.out 2> version.err
-            local rc=$?
+          done
+      - name: Execute each asset WITH the runner library set present (reduced-strength reading)
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/assets"
+          for d in x-*/; do
+            bin=$(find "$d" -type f -name televault | head -1)
+            echo "=================================================="
+            echo "EXECUTE (libraries present): $bin --version"
+            "$bin" --version > "$d/v.out" 2> "$d/v.err"
+            echo "EXIT STATE: $?"
+            echo "--- stdout ---"; cat "$d/v.out"
+            echo "--- stderr ---"; cat "$d/v.err"
+          done
+      - name: Clean arm — Homebrew paths hidden, execute each asset again
+        run: |
+          set +e
+          if [ -d /opt/homebrew ]; then sudo mv /opt/homebrew /opt/homebrew.hidden; echo "hid /opt/homebrew"; fi
+          if [ -d /usr/local/lib ] && [ "$(uname -m)" = "x86_64" ]; then sudo mv /usr/local /usr/local.hidden; echo "hid /usr/local"; fi
+          ls /opt/homebrew 2>&1 | head -1
+          cd "$RUNNER_TEMP/assets"
+          for d in x-*/; do
+            bin=$(find "$d" -type f -name televault | head -1)
+            echo "=================================================="
+            echo "EXECUTE (clean arm): $bin --version"
+            "$bin" --version > "$d/c.out" 2> "$d/c.err"
+            rc=$?
             echo "EXIT STATE: $rc"
-            echo "--- stdout ---"; cat version.out
-            echo "--- stderr ---"; cat version.err
+            echo "--- stdout ---"; cat "$d/c.out"
+            echo "--- stderr ---"; cat "$d/c.err"
             if [ $rc -ne 0 ]; then
-              echo "--- LLDB BACKTRACE ---"
+              echo "--- LLDB BACKTRACE (clean arm) ---"
               xcrun lldb --batch -o run -o "thread backtrace all" -o quit -- "$bin" --version 2>&1 | tail -40
             fi
-            cd "$RUNNER_TEMP"
-          }
-          check_asset v4.0.3 televault-v4.0.3-darwin-arm64.tar.gz de3a67653f091f2cb4d9e94fe59783c13da7d9b63be8a5a0803966447e59912c
-          check_asset v4.1.0-beta.1 televault-v4.1.0-beta.1-darwin-arm64.tar.gz 1168e06450024334c5d0a792acc58b60c6d614900ed489d7c4d5e67a492f363f
-          check_asset v4.1.0-beta.1 televault-v4.1.0-beta.1-darwin-universal.tar.gz 32a973bef1b51e8fe77b84bb60321c9608a1a95c518060324e94bc5b355c20b4
-          echo "ALL ASSETS PROCESSED"
+          done
+          if [ -d /opt/homebrew.hidden ]; then sudo mv /opt/homebrew.hidden /opt/homebrew; echo "restored /opt/homebrew"; fi
+          if [ -d /usr/local.hidden ]; then sudo mv /usr/local.hidden /usr/local; echo "restored /usr/local"; fi
+          echo "CLEAN ARM DONE"
