@@ -19,9 +19,11 @@ jobs:
           - os: linux
             arch: x86_64
             runner: ubuntu-24.04
+            container_image: quay.io/pypa/manylinux_2_28_x86_64
           - os: linux
             arch: aarch64
             runner: ubuntu-24.04-arm
+            container_image: quay.io/pypa/manylinux_2_28_aarch64
           - os: darwin
             arch: arm64
             runner: macos-15
@@ -48,15 +50,70 @@ jobs:
       - name: Check Version Consistency (F-18)
         run: ./scripts/check_version_consistency.sh "${{ steps.vars.outputs.version_base }}"
 
-      - name: Install Dependencies (Linux)
+      # Linux legs build inside manylinux_2_28 (glibc 2.28) so the
+      # shipped binary's floor is 2.28, not the runner's 2.39 (S-6B).
+      # Provisioning is pinned and built from source where the distro
+      # ships no static archive (OpenSSL 3, zstd, fuse3) or too old a
+      # version (Boost headers). The whole pipeline -- configure,
+      # compile, test suite, packaging -- runs in the container; the
+      # host steps below are darwin-only.
+      - name: Build, Test and Package in manylinux_2_28 (Linux)
         if: matrix.os == 'linux'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq \
-            g++-14 cmake libssl-dev libzstd-dev \
-            libboost-dev libfuse3-dev libncurses-dev pkg-config gperf
-          sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-14 100
-          sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-14 100
+          cat > "$RUNNER_TEMP/ml-build.sh" << 'MLBUILD'
+          set -e
+          source /opt/rh/gcc-toolset-14/enable
+          dnf install -y libzstd-devel fuse3-devel ncurses-devel gperf \
+            zlib-static boost-devel perl-core meson ninja-build
+          cd /tmp
+          curl -fsSL -o boost.tar.gz https://archives.boost.io/release/1.83.0/source/boost_1_83_0.tar.gz
+          tar -xzf boost.tar.gz
+          cp -r boost_1_83_0/boost /usr/local/include/
+          curl -fsSL -o ossl.tar.gz https://www.openssl.org/source/openssl-3.4.1.tar.gz
+          tar -xzf ossl.tar.gz
+          cd openssl-3.4.1
+          ./Configure no-shared no-tests -fPIC --prefix=/opt/openssl3 --openssldir=/opt/openssl3/ssl
+          make -j"$(nproc)" build_sw
+          make install_sw
+          cd /tmp
+          curl -fsSL -o zstd.tar.gz https://github.com/facebook/zstd/releases/download/v1.5.6/zstd-1.5.6.tar.gz
+          tar -xzf zstd.tar.gz
+          cmake -S zstd-1.5.6/build/cmake -B zbuild -DCMAKE_BUILD_TYPE=Release \
+            -DZSTD_BUILD_STATIC=ON -DZSTD_BUILD_SHARED=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+          cmake --build zbuild -j"$(nproc)"
+          cmake --install zbuild --prefix /usr/local
+          curl -fsSL -o fuse.tar.gz https://github.com/libfuse/libfuse/archive/refs/tags/fuse-3.16.2.tar.gz
+          tar -xzf fuse.tar.gz
+          cd libfuse-fuse-3.16.2
+          meson setup fbuild -Ddefault_library=static -Dutils=false -Dexamples=false -Dtests=false
+          ninja -C fbuild
+          ninja -C fbuild install
+          cp fbuild/lib/libfuse3.a /usr/lib64/libfuse3.a
+          ldconfig
+          export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:$PKG_CONFIG_PATH
+          cd /ws
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DTV_BUILD_TDLIB=ON \
+            -DTV_BUILD_TUI=ON \
+            -DTV_BUILD_TESTS=ON \
+            -DTV_STATIC_LIBSTDCXX=ON \
+            -DTV_PORTABLE=ON \
+            -DOPENSSL_ROOT_DIR=/opt/openssl3 \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+          cmake --build build --config Release -j"$(nproc)"
+          ctest --test-dir build --output-on-failure -E '^run_all_tests$'
+          chmod +x scripts/package_release.sh
+          ./scripts/package_release.sh "$TV_VERSION" "$TV_ARCH" "build/src/televault"
+          MLBUILD
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/ws" \
+            -e TV_VERSION="${{ steps.vars.outputs.version }}" \
+            -e TV_ARCH="${{ matrix.arch }}" \
+            -v "$RUNNER_TEMP/ml-build.sh:/ml-build.sh:ro" \
+            "${{ matrix.container_image }}" \
+            bash /ml-build.sh
 
       - name: Install Dependencies (macOS)
         if: matrix.os == 'darwin'
@@ -65,18 +122,15 @@ jobs:
           brew install cmake boost openssl@3 zstd pkg-config
 
       - name: Configure CMake
+        if: matrix.os == 'darwin'
         run: |
-          EXTRA_FLAGS=""
-          if [ "${{ matrix.os }}" = "darwin" ]; then
-            OPENSSL_DIR="$(brew --prefix openssl@3)"
-            EXTRA_FLAGS="-DOPENSSL_ROOT_DIR=${OPENSSL_DIR} -DTV_BUILD_FUSE=OFF"
-          elif [ "${{ matrix.os }}" = "linux" ]; then
-            # TV_PORTABLE statically links libstdc++/libgcc and prefers
-            # static zstd/fuse3 archives, so the binary has no
-            # libfuse3.so.3-vs-.so.4 / libstdc++ version skew across
-            # distros (STATIC_LIBSTDCXX alone still leaves libfuse3 dynamic).
-            EXTRA_FLAGS="-DTV_STATIC_LIBSTDCXX=ON -DTV_PORTABLE=ON"
-          fi
+          OPENSSL_DIR="$(brew --prefix openssl@3)"
+          # TV_PORTABLE selects the static Homebrew archives for
+          # OpenSSL/zstd at the find (S-6B), so the shipped binary
+          # carries no /opt/homebrew or /usr/local load commands.
+          # The deployment target is set expressly: 14.0, the floor
+          # v4.0.3 shipped -- never inherited from the runner's SDK.
+          EXTRA_FLAGS="-DOPENSSL_ROOT_DIR=${OPENSSL_DIR} -DTV_BUILD_FUSE=OFF -DTV_PORTABLE=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0"
 
           cmake -B build \
             -DCMAKE_BUILD_TYPE=Release \
@@ -87,15 +141,18 @@ jobs:
             ${EXTRA_FLAGS}
 
       - name: Compile TeleVault
+        if: matrix.os == 'darwin'
         run: |
           CORES=$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
           cmake --build build --config Release -j"$CORES"
 
       - name: Run Test Suite
+        if: matrix.os == 'darwin'
         run: |
           ctest --test-dir build --output-on-failure -E '^run_all_tests$'
 
       - name: Package Binary Release Archive
+        if: matrix.os == 'darwin'
         run: |
           chmod +x scripts/package_release.sh
           ./scripts/package_release.sh "${{ steps.vars.outputs.version }}" "${{ matrix.arch }}" "build/src/televault"
