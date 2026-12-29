@@ -36,7 +36,7 @@ jobs:
           curl -fsSL -o blake3.tar.gz https://github.com/BLAKE3-team/BLAKE3/archive/refs/tags/1.5.4.tar.gz
           tar -xzf blake3.tar.gz
           cmake -S BLAKE3-1.5.4/c -B bbuild -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_SYSTEM_PROCESSOR=x86_64 -DBLAKE3_USE_TBB=OFF
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_SYSTEM_PROCESSOR=x86_64 -DBLAKE3_SIMD_TYPE=x86-intrinsics -DBLAKE3_USE_TBB=OFF
           cmake --build bbuild -j"$(sysctl -n hw.ncpu)"
           cmake --install bbuild --prefix /tmp/x86prefix
           file /tmp/x86prefix/lib/libssl.a /tmp/x86prefix/lib/libzstd.a
