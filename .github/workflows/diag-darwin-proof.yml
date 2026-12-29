@@ -24,8 +24,7 @@ jobs:
           ref: fix/s6b-portable-assets
       - name: Install dependencies (as release.yml darwin)
         run: |
-          brew update --quiet
-          brew install cmake boost openssl@3 zstd pkg-config
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install cmake boost openssl@3 zstd pkg-config
       - name: Configure (patched release.yml darwin flags)
         run: |
           OPENSSL_DIR="$(brew --prefix openssl@3)"
