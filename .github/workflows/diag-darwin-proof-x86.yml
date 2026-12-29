@@ -1,0 +1,59 @@
+name: Diag Darwin Proof x86_64-cross (S-6B substitute)
+
+on:
+  push:
+    branches: [diag/darwin-asset-check]
+    paths: ['.github/workflows/diag-darwin-proof-x86.yml']
+
+jobs:
+  proof-x86:
+    name: Darwin proof x86_64 cross-built (macos-15)
+    runs-on: macos-15
+    steps:
+      - name: Checkout the S-6B act branch
+        uses: actions/checkout@v4
+        with:
+          ref: fix/s6b-portable-assets
+      - name: Install arm64 tools and headers
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install cmake boost pkg-config
+      - name: Install Intel Homebrew libraries under /usr/local
+        run: |
+          NONINTERACTIVE=1 arch -x86_64 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+          arch -x86_64 /usr/local/bin/brew install openssl@3 zstd
+          file /usr/local/opt/zstd/lib/libzstd.1.dylib /usr/local/opt/openssl@3/lib/libssl.3.dylib
+      - name: Configure (x86_64 cross, act darwin flags, Intel prefix only)
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew \
+            -DTV_BUILD_TDLIB=ON \
+            -DTV_BUILD_TUI=ON \
+            -DTV_BUILD_TESTS=OFF \
+            -DOPENSSL_ROOT_DIR=/usr/local/opt/openssl@3 -DTV_BUILD_FUSE=OFF -DTV_PORTABLE=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+        env:
+          PKG_CONFIG_PATH: /usr/local/lib/pkgconfig:/usr/local/opt/zstd/lib/pkgconfig
+      - name: Build
+        run: cmake --build build --config Release -j"$(sysctl -n hw.ncpu)"
+      - name: Linkage and minos read-back
+        run: |
+          bin=build/src/televault
+          file "$bin"
+          echo "--- otool -L ---"; otool -L "$bin"
+          echo "--- LC_BUILD_VERSION ---"; otool -l "$bin" | grep -A3 LC_BUILD_VERSION
+          echo "--- EXECUTE (libraries present, Rosetta) ---"
+          "$bin" --version; echo "EXIT STATE: $?"
+      - name: Clean arm (hide Intel brew opt dirs, asserted)
+        run: |
+          set +e
+          sudo mv /usr/local/opt/zstd /usr/local/opt/zstd.hidden; echo "zstd rename: $?"
+          sudo mv /usr/local/opt/openssl@3 /usr/local/opt/openssl@3.hidden; echo "openssl rename: $?"
+          for p in /usr/local/opt/zstd/lib/libzstd.1.dylib /usr/local/opt/openssl@3/lib/libssl.3.dylib; do
+            if [ -e "$p" ]; then echo "STILL PRESENT: $p"; else echo "ABSENT (as required): $p"; fi
+          done
+          echo "--- EXECUTE (clean arm, Rosetta) ---"
+          build/src/televault --version; echo "EXIT STATE: $?"
+          sudo mv /usr/local/opt/zstd.hidden /usr/local/opt/zstd
+          sudo mv /usr/local/opt/openssl@3.hidden /usr/local/opt/openssl@3
+          echo "DARWIN X86 PROOF DONE"
