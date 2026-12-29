@@ -73,3 +73,5 @@ jobs:
           build/src/televault --version; echo "EXIT STATE: $?"
           sudo mv /tmp/x86prefix.hidden /tmp/x86prefix
           echo "DARWIN X86 PROOF DONE"
+
+# dispatch 2
