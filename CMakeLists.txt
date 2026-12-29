@@ -61,6 +61,12 @@ option(TV_PORTABLE "Portable release: statically link libstdc++/libgcc and prefe
 if(TV_PORTABLE)
     set(OPENSSL_USE_STATIC_LIBS ON)
     if(APPLE)
+        # Scoped to this project's own finds (restored below, before
+        # FetchContent): left global, the archive preference reaches
+        # TDLib's readline find, which then binds libreadline.a
+        # without its termcap dependency and tg_cli fails to link --
+        # observed on the S-6B darwin proof's first attempt.
+        set(TV_SAVED_FIND_LIBRARY_SUFFIXES "${CMAKE_FIND_LIBRARY_SUFFIXES}")
         set(CMAKE_FIND_LIBRARY_SUFFIXES ".a" ".dylib" ".tbd" ".so")
     else()
         set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
@@ -145,6 +151,12 @@ if(NOT BLAKE3_FOUND)
         FetchContent_MakeAvailable(blake3_c)
         add_library(PkgConfig::BLAKE3 ALIAS blake3)
     endif()
+endif()
+
+# Restore the default library suffixes before any fetched
+# dependency's own finds run (see the scoped block above).
+if(TV_PORTABLE AND APPLE)
+    set(CMAKE_FIND_LIBRARY_SUFFIXES "${TV_SAVED_FIND_LIBRARY_SUFFIXES}")
 endif()
 
 # ── Fetched dependencies ──────────────────────────────────────────────
