@@ -16,24 +16,42 @@ jobs:
           ref: fix/s6b-portable-assets
       - name: Install arm64 tools and headers
         run: HOMEBREW_NO_AUTO_UPDATE=1 brew install cmake boost pkg-config
-      - name: Install Intel Homebrew libraries under /usr/local
+      - name: Build x86_64 libraries from source into a private prefix
         run: |
-          NONINTERACTIVE=1 arch -x86_64 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-          arch -x86_64 /usr/local/bin/brew install openssl@3 zstd
-          file /usr/local/opt/zstd/lib/libzstd.1.dylib /usr/local/opt/openssl@3/lib/libssl.3.dylib
-      - name: Configure (x86_64 cross, act darwin flags, Intel prefix only)
+          set -e
+          cd /tmp
+          curl -fsSL -o ossl.tar.gz https://www.openssl.org/source/openssl-3.4.1.tar.gz
+          tar -xzf ossl.tar.gz
+          cd openssl-3.4.1
+          ./Configure darwin64-x86_64-cc no-shared no-tests --prefix=/tmp/x86prefix --openssldir=/tmp/x86prefix/ssl
+          make -j"$(sysctl -n hw.ncpu)" build_sw
+          make install_sw
+          cd /tmp
+          curl -fsSL -o zstd.tar.gz https://github.com/facebook/zstd/releases/download/v1.5.6/zstd-1.5.6.tar.gz
+          tar -xzf zstd.tar.gz
+          cmake -S zstd-1.5.6/build/cmake -B zbuild -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 -DZSTD_BUILD_STATIC=ON -DZSTD_BUILD_SHARED=ON
+          cmake --build zbuild -j"$(sysctl -n hw.ncpu)"
+          cmake --install zbuild --prefix /tmp/x86prefix
+          curl -fsSL -o blake3.tar.gz https://github.com/BLAKE3-team/BLAKE3/archive/refs/tags/1.5.4.tar.gz
+          tar -xzf blake3.tar.gz
+          cmake -S BLAKE3-1.5.4/c -B bbuild -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 -DBLAKE3_USE_TBB=OFF
+          cmake --build bbuild -j"$(sysctl -n hw.ncpu)"
+          cmake --install bbuild --prefix /tmp/x86prefix
+          file /tmp/x86prefix/lib/libssl.a /tmp/x86prefix/lib/libzstd.a
+      - name: Configure (x86_64 cross, act darwin flags, private prefix only)
         run: |
           cmake -B build \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DCMAKE_OSX_ARCHITECTURES=x86_64 \
-            -DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew \
             -DTV_BUILD_TDLIB=ON \
             -DTV_BUILD_TUI=ON \
             -DTV_BUILD_TESTS=OFF \
-            -DOPENSSL_ROOT_DIR=/usr/local/opt/openssl@3 -DTV_BUILD_FUSE=OFF -DTV_PORTABLE=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+            -DOPENSSL_ROOT_DIR=/tmp/x86prefix -DTV_BUILD_FUSE=OFF -DTV_PORTABLE=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
         env:
-          PKG_CONFIG_PATH: /usr/local/lib/pkgconfig:/usr/local/opt/zstd/lib/pkgconfig
+          PKG_CONFIG_LIBDIR: /tmp/x86prefix/lib/pkgconfig:/tmp/x86prefix/lib64/pkgconfig
       - name: Build
         run: cmake --build build --config Release -j"$(sysctl -n hw.ncpu)"
       - name: Linkage and minos read-back
@@ -44,16 +62,14 @@ jobs:
           echo "--- LC_BUILD_VERSION ---"; otool -l "$bin" | grep -A3 LC_BUILD_VERSION
           echo "--- EXECUTE (libraries present, Rosetta) ---"
           "$bin" --version; echo "EXIT STATE: $?"
-      - name: Clean arm (hide Intel brew opt dirs, asserted)
+      - name: Clean arm (named paths absent by construction; prefix hidden)
         run: |
           set +e
-          sudo mv /usr/local/opt/zstd /usr/local/opt/zstd.hidden; echo "zstd rename: $?"
-          sudo mv /usr/local/opt/openssl@3 /usr/local/opt/openssl@3.hidden; echo "openssl rename: $?"
           for p in /usr/local/opt/zstd/lib/libzstd.1.dylib /usr/local/opt/openssl@3/lib/libssl.3.dylib; do
             if [ -e "$p" ]; then echo "STILL PRESENT: $p"; else echo "ABSENT (as required): $p"; fi
           done
+          sudo mv /tmp/x86prefix /tmp/x86prefix.hidden; echo "prefix hide exit: $?"
           echo "--- EXECUTE (clean arm, Rosetta) ---"
           build/src/televault --version; echo "EXIT STATE: $?"
-          sudo mv /usr/local/opt/zstd.hidden /usr/local/opt/zstd
-          sudo mv /usr/local/opt/openssl@3.hidden /usr/local/opt/openssl@3
+          sudo mv /tmp/x86prefix.hidden /tmp/x86prefix
           echo "DARWIN X86 PROOF DONE"
