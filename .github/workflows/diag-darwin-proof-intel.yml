@@ -1,0 +1,65 @@
+name: Diag Darwin Proof Intel (S-6B)
+
+on:
+  push:
+    branches: [diag/darwin-asset-check]
+    paths: ['.github/workflows/diag-darwin-proof-intel.yml']
+
+jobs:
+  proof:
+    name: Darwin proof (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            brew_prefix: /usr/local
+    steps:
+      - name: Checkout the S-6B act branch
+        uses: actions/checkout@v4
+        with:
+          ref: fix/s6b-portable-assets
+      - name: Install dependencies (as release.yml darwin)
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install cmake boost openssl@3 zstd pkg-config
+      - name: Configure (patched release.yml darwin flags)
+        run: |
+          OPENSSL_DIR="$(brew --prefix openssl@3)"
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DTV_BUILD_TDLIB=ON \
+            -DTV_BUILD_TUI=ON \
+            -DTV_BUILD_TESTS=OFF \
+            -DOPENSSL_ROOT_DIR=${OPENSSL_DIR} -DTV_BUILD_FUSE=OFF -DTV_PORTABLE=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+      - name: Build
+        run: cmake --build build --config Release -j"$(sysctl -n hw.ncpu)"
+      - name: Linkage and minos read-back
+        run: |
+          bin=build/src/televault
+          file "$bin"
+          echo "--- otool -L ---"; otool -L "$bin"
+          echo "--- LC_BUILD_VERSION ---"; otool -l "$bin" | grep -A3 LC_BUILD_VERSION
+          echo "--- EXECUTE (libraries present) ---"
+          "$bin" --version; echo "EXIT STATE: $?"
+      - name: Clean arm (hide Homebrew prefix, asserted)
+        run: |
+          set +e
+          P="${{ matrix.brew_prefix }}"
+          if [ "$P" = "/opt/homebrew" ]; then
+            sudo mv /opt/homebrew /opt/homebrew.hidden; echo "hide exit: $?"
+            for p in /opt/homebrew/opt/zstd/lib/libzstd.1.dylib /opt/homebrew/opt/openssl@3/lib/libssl.3.dylib; do
+              if [ -e "$p" ]; then echo "STILL PRESENT: $p"; else echo "ABSENT (as required): $p"; fi
+            done
+          else
+            sudo mv /usr/local/opt/zstd /usr/local/opt/zstd.hidden; echo "zstd rename: $?"
+            sudo mv /usr/local/opt/openssl@3 /usr/local/opt/openssl@3.hidden; echo "openssl rename: $?"
+            for p in /usr/local/opt/zstd/lib/libzstd.1.dylib /usr/local/opt/openssl@3/lib/libssl.3.dylib; do
+              if [ -e "$p" ]; then echo "STILL PRESENT: $p"; else echo "ABSENT (as required): $p"; fi
+            done
+          fi
+          echo "--- EXECUTE (clean arm) ---"
+          build/src/televault --version; echo "EXIT STATE: $?"
+          if [ "$P" = "/opt/homebrew" ]; then sudo mv /opt/homebrew.hidden /opt/homebrew; else sudo mv /usr/local/opt/zstd.hidden /usr/local/opt/zstd; sudo mv /usr/local/opt/openssl@3.hidden /usr/local/opt/openssl@3; fi
+          echo "DARWIN PROOF DONE"
