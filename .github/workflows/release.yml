@@ -90,6 +90,16 @@ jobs:
           ninja -C fbuild install
           cp fbuild/lib/libfuse3.a /usr/lib64/libfuse3.a
           ldconfig
+          # The test harness needs Python >= 3.9 (str.removeprefix),
+          # but the dnf provisioning above repoints the image's
+          # python3 alternative to the distro platform Python 3.6 --
+          # the v4.1.0 firing of 31 Dec 2026 died on exactly that,
+          # every harness test failing at startup. Pin the image's
+          # own modern interpreter expressly, as this step carries
+          # every tool it uses, and assert the floor before the
+          # suite runs.
+          export PATH=/opt/python/cp312-cp312/bin:$PATH
+          python3 -c 'import sys; assert sys.version_info >= (3, 9), sys.version'
           export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:$PKG_CONFIG_PATH
           cd /ws
           cmake -B build \
