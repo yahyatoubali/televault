@@ -1,0 +1,88 @@
+name: Diag v4.1.0 Stable Assets (S-6B generalised)
+
+on:
+  push:
+    branches: [diag/darwin-asset-check]
+    paths: ['.github/workflows/diag-assets-v410.yml']
+
+jobs:
+  arm64:
+    name: v4.1.0 assets (macos-15, arm64)
+    runs-on: macos-15
+    steps:
+      - name: Download v4.1.0 assets, verify, linkage, minos, execute present, execute clean arm
+        run: |
+          set +e
+          sw_vers; uname -m
+          mkdir -p "$RUNNER_TEMP/v410" && cd "$RUNNER_TEMP/v410"
+          curl -fsSL -o SHA256SUMS.txt "https://github.com/yahyatoubali/televault/releases/download/v4.1.0/SHA256SUMS.txt"
+          echo "--- release SHA256SUMS.txt ---"; cat SHA256SUMS.txt
+          for f in televault-v4.1.0-darwin-arm64.tar.gz televault-v4.1.0-darwin-universal.tar.gz; do
+            echo "=================================================="
+            echo "ASSET: $f (release v4.1.0)"
+            curl -fsSL -o "$f" "https://github.com/yahyatoubali/televault/releases/download/v4.1.0/$f"
+            grep "  $f\$" SHA256SUMS.txt > "$f.sum"
+            shasum -a 256 -c "$f.sum"; echo "CHECKSUM EXIT: $?"
+            mkdir -p "x-$f" && tar -xzf "$f" -C "x-$f"
+            bin=$(find "x-$f" -type f -name televault | head -1)
+            file "$bin"
+            echo "--- otool -L ---"; otool -L "$bin"
+            echo "--- LC_BUILD_VERSION ---"; otool -l "$bin" | grep -A 3 LC_BUILD_VERSION
+            echo "--- EXECUTE (libraries present) ---"
+            "$bin" --version; echo "EXIT STATE: $?"
+          done
+          echo "=== CLEAN ARM ==="
+          sudo mv /opt/homebrew /opt/homebrew.hidden; echo "hide exit: $?"
+          for p in /opt/homebrew/opt/zstd/lib/libzstd.1.dylib /opt/homebrew/opt/openssl@3/lib/libssl.3.dylib; do
+            if [ -e "$p" ]; then echo "STILL PRESENT: $p"; else echo "ABSENT (as required): $p"; fi
+          done
+          for d in x-*/; do
+            bin=$(find "$d" -type f -name televault | head -1)
+            echo "=================================================="
+            echo "EXECUTE (clean arm): $bin --version"
+            "$bin" --version; echo "EXIT STATE: $?"
+          done
+          sudo mv /opt/homebrew.hidden /opt/homebrew; echo "restored"
+          echo "V410 ARM64 DONE"
+
+  intel:
+    name: v4.1.0 assets (macos-15-intel)
+    runs-on: macos-15-intel
+    steps:
+      - name: Download v4.1.0 assets, verify, linkage, minos, execute present, execute clean arm (rename)
+        run: |
+          set +e
+          sw_vers; uname -m
+          mkdir -p "$RUNNER_TEMP/v410" && cd "$RUNNER_TEMP/v410"
+          curl -fsSL -o SHA256SUMS.txt "https://github.com/yahyatoubali/televault/releases/download/v4.1.0/SHA256SUMS.txt"
+          echo "--- release SHA256SUMS.txt ---"; cat SHA256SUMS.txt
+          for f in televault-v4.1.0-darwin-x86_64.tar.gz televault-v4.1.0-darwin-universal.tar.gz; do
+            echo "=================================================="
+            echo "ASSET: $f (release v4.1.0)"
+            curl -fsSL -o "$f" "https://github.com/yahyatoubali/televault/releases/download/v4.1.0/$f"
+            grep "  $f\$" SHA256SUMS.txt > "$f.sum"
+            shasum -a 256 -c "$f.sum"; echo "CHECKSUM EXIT: $?"
+            mkdir -p "x-$f" && tar -xzf "$f" -C "x-$f"
+            bin=$(find "x-$f" -type f -name televault | head -1)
+            file "$bin"
+            echo "--- otool -L ---"; otool -L "$bin"
+            echo "--- LC_BUILD_VERSION ---"; otool -l "$bin" | grep -A 3 LC_BUILD_VERSION
+            echo "--- EXECUTE (libraries present) ---"
+            "$bin" --version; echo "EXIT STATE: $?"
+          done
+          echo "=== CLEAN ARM (same-directory rename) ==="
+          sudo mv /usr/local/opt/zstd /usr/local/opt/zstd.hidden; echo "zstd rename exit: $?"
+          sudo mv /usr/local/opt/openssl@3 /usr/local/opt/openssl@3.hidden; echo "openssl rename exit: $?"
+          for p in /usr/local/opt/zstd/lib/libzstd.1.dylib /usr/local/opt/openssl@3/lib/libssl.3.dylib /usr/local/opt/openssl@3/lib/libcrypto.3.dylib; do
+            if [ -e "$p" ]; then echo "STILL PRESENT: $p"; else echo "ABSENT (as required): $p"; fi
+          done
+          for d in x-*/; do
+            bin=$(find "$d" -type f -name televault | head -1)
+            echo "=================================================="
+            echo "EXECUTE (clean arm): $bin --version"
+            "$bin" --version; echo "EXIT STATE: $?"
+          done
+          sudo mv /usr/local/opt/zstd.hidden /usr/local/opt/zstd
+          sudo mv /usr/local/opt/openssl@3.hidden /usr/local/opt/openssl@3
+          echo "prefixes restored"
+          echo "V410 INTEL DONE"
