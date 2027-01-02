@@ -1,5 +1,8 @@
 name: diag-darwin-gui
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    branches: [diag/gui-spike-darwin]
 jobs:
   gui-arm64:
     runs-on: macos-15
