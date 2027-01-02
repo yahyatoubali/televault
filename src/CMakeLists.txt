@@ -263,7 +263,13 @@ install(CODE "
 
 # ── Desktop GUI Application ───────────────────────────────────────────
 if(TV_BUILD_GUI)
+    if(TV_PORTABLE AND NOT APPLE)
+        set(CMAKE_FIND_LIBRARY_SUFFIXES "${TV_SAVED_FIND_LIBRARY_SUFFIXES}")
+    endif()
     find_package(Qt6 COMPONENTS Core Gui Quick QuickControls2 Widgets Svg QUIET)
+    if(TV_PORTABLE AND NOT APPLE)
+        set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
+    endif()
     if(Qt6_FOUND)
         message(STATUS "TeleVault: Building Desktop GUI (Qt6 v${Qt6_VERSION})")
         add_subdirectory(gui)

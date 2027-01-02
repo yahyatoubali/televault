@@ -48,6 +48,32 @@ option(TV_STATIC_LIBSTDCXX "Statically link libstdc++ and libgcc on Linux for ma
 # release workflows keep working unchanged).
 option(TV_PORTABLE "Portable release: statically link libstdc++/libgcc and prefer static zstd/blake3/fuse" OFF)
 
+# Portable builds select static archives AT THE FIND (S-6B). The
+# pkg-config imported targets record their library in a
+# configuration-specific location property, so retargeting
+# IMPORTED_LOCATION after the find does not change what the link
+# uses -- proven on the S-6B proof builds, where the retarget below
+# printed the archive path while the link still bound the .so.
+# OPENSSL_USE_STATIC_LIBS must likewise be set before find_package.
+# On Apple the suffix list keeps the .dylib/.tbd fallbacks so system
+# libraries without archives (libz) still resolve; the preference
+# order is what binds the Homebrew .a files for ssl/crypto/zstd.
+if(TV_PORTABLE)
+    set(OPENSSL_USE_STATIC_LIBS ON)
+    if(APPLE)
+        # Scoped to this project's own finds (restored below, before
+        # FetchContent): left global, the archive preference reaches
+        # TDLib's readline find, which then binds libreadline.a
+        # without its termcap dependency and tg_cli fails to link --
+        # observed on the S-6B darwin proof's first attempt.
+        set(TV_SAVED_FIND_LIBRARY_SUFFIXES "${CMAKE_FIND_LIBRARY_SUFFIXES}")
+        set(CMAKE_FIND_LIBRARY_SUFFIXES ".a" ".dylib" ".tbd" ".so")
+    else()
+        set(TV_SAVED_FIND_LIBRARY_SUFFIXES "${CMAKE_FIND_LIBRARY_SUFFIXES}")
+        set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
+    endif()
+endif()
+
 if(TV_STATIC_LIBSTDCXX AND NOT APPLE AND NOT WIN32)
     link_libraries(-static-libstdc++ -static-libgcc)
 endif()
@@ -99,7 +125,15 @@ if(NOT ZSTD_FOUND)
     endif()
 endif()
 if(TV_BUILD_GUI)
+    # SPIKE-ONLY (prototypes the act): Qt's own Wrap* dependency finds need
+    # the default suffixes; scope the portable preference around this find.
+    if(TV_PORTABLE AND NOT APPLE)
+        set(CMAKE_FIND_LIBRARY_SUFFIXES "${TV_SAVED_FIND_LIBRARY_SUFFIXES}")
+    endif()
     find_package(Qt6 COMPONENTS Core Gui Quick QuickControls2 Widgets Svg QUIET)
+    if(TV_PORTABLE AND NOT APPLE)
+        set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
+    endif()
     if(Qt6_FOUND)
         message(STATUS "TeleVault: Found Qt6 v${Qt6_VERSION} for Desktop GUI")
     endif()
@@ -126,6 +160,12 @@ if(NOT BLAKE3_FOUND)
         FetchContent_MakeAvailable(blake3_c)
         add_library(PkgConfig::BLAKE3 ALIAS blake3)
     endif()
+endif()
+
+# Restore the default library suffixes before any fetched
+# dependency's own finds run (see the scoped block above).
+if(TV_PORTABLE AND APPLE)
+    set(CMAKE_FIND_LIBRARY_SUFFIXES "${TV_SAVED_FIND_LIBRARY_SUFFIXES}")
 endif()
 
 # ── Fetched dependencies ──────────────────────────────────────────────
@@ -213,15 +253,17 @@ endif()
 # Pre-built release binaries must run on Ubuntu 24.04 (glibc 2.39),
 # Fedora 40+, and Arch without `GLIBCXX_3.4.36 not found` or
 # `libblake3.so.0: cannot open shared object` errors.
-if(TV_PORTABLE AND NOT APPLE)
-    message(STATUS "TeleVault: portable release mode (static libstdc++/libgcc)")
-    add_link_options(-static-libstdc++ -static-libgcc)
+if(TV_PORTABLE)
+    if(NOT APPLE)
+        message(STATUS "TeleVault: portable release mode (static libstdc++/libgcc)")
+        add_link_options(-static-libstdc++ -static-libgcc)
+    endif()
     # Prefer static archives for zstd/fuse3 when available, so the
     # release binary does not require libfuse3.so.3 vs .so.4 or
     # libzstd.so.1 on minimal installs. BLAKE3 already static via
     # FetchContent fallback; TBB not needed for portable blake3_c.
     find_library(TV_ZSTD_STATIC libzstd.a HINTS /usr/lib/x86_64-linux-gnu /usr/lib64 /usr/lib /usr/local/lib)
-    if(TV_ZSTD_STATIC)
+    if(TV_ZSTD_STATIC AND NOT APPLE)
         message(STATUS "TeleVault: portable static zstd: ${TV_ZSTD_STATIC}")
         if(TARGET PkgConfig::ZSTD)
             set_target_properties(PkgConfig::ZSTD PROPERTIES IMPORTED_LOCATION "${TV_ZSTD_STATIC}")

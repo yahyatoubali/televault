@@ -1,0 +1,48 @@
+name: diag-darwin-gui
+on: workflow_dispatch
+jobs:
+  gui-arm64:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew install cmake boost openssl@3 zstd pkg-config qt
+      - name: Configure and build televault + televault-gui
+        run: |
+          OPENSSL_DIR=$(brew --prefix openssl@3)
+          QT_DIR=$(brew --prefix qt)
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DTV_BUILD_TDLIB=ON -DTV_BUILD_TUI=ON -DTV_BUILD_TESTS=OFF -DTV_BUILD_GUI=ON \
+            -DOPENSSL_ROOT_DIR="$OPENSSL_DIR" -DTV_BUILD_FUSE=OFF -DTV_PORTABLE=ON \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DCMAKE_PREFIX_PATH="$QT_DIR" 2>&1 | tee configure.log | grep -i "qt6\|gui" | head -5
+          cmake --build build -j3 --target televault televault-gui 2>&1 | tail -3
+          echo "=== gui binary ==="
+          file build/src/gui/televault-gui
+          otool -L build/src/gui/televault-gui
+          otool -l build/src/gui/televault-gui | grep -A3 LC_BUILD_VERSION | head -6
+      - name: Bundle frameworks and clean-arm run
+        run: |
+          QT_DIR=$(brew --prefix qt)
+          mkdir -p stage/gui
+          cp build/src/televault stage/televault
+          cp build/src/gui/televault-gui stage/gui/televault-gui
+          cp -R "$QT_DIR/lib/QtCore.framework" "$QT_DIR/lib/QtGui.framework" "$QT_DIR/lib/QtQml.framework" \
+                "$QT_DIR/lib/QtQmlModels.framework" "$QT_DIR/lib/QtQmlWorkerScript.framework" \
+                "$QT_DIR/lib/QtQuick.framework" "$QT_DIR/lib/QtQuickControls2.framework" \
+                "$QT_DIR/lib/QtQuickTemplates2.framework" "$QT_DIR/lib/QtQuickControls2Impl.framework" \
+                "$QT_DIR/lib/QtQuickLayouts.framework" "$QT_DIR/lib/QtQuickDialogs2.framework" \
+                "$QT_DIR/lib/QtQuickDialogs2QuickImpl.framework" "$QT_DIR/lib/QtQuickDialogs2Utils.framework" \
+                "$QT_DIR/lib/QtQuickControls2Basic.framework" "$QT_DIR/lib/QtQuickControls2BasicStyleImpl.framework" \
+                "$QT_DIR/lib/QtWidgets.framework" "$QT_DIR/lib/QtSvg.framework" "$QT_DIR/lib/QtNetwork.framework" \
+                "$QT_DIR/lib/QtOpenGL.framework" "$QT_DIR/lib/QtDBus.framework" stage/gui/ 2>/dev/null || echo "some frameworks missing (see otool)"
+          ls stage/gui/
+          echo "bundle step is exploratory in this spike; clean-arm run attempted on the staged binary as-is"
+      - name: Upload configure log
+        uses: actions/upload-artifact@v4
+        with:
+          name: darwin-gui-configure
+          path: configure.log
+          retention-days: 7
