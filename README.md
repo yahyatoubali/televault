@@ -21,9 +21,9 @@
   <strong>Zero servers. Zero cloud subscriptions. Your keys stay yours.</strong>
 </p>
 
-**Status:** The latest stable release is **v4.0.3**, and the install instructions
-below install that stable release. **v4.1.0-beta.1** is a pre-release for testing;
-its known limitations are stated plainly in its release notes.
+**Status:** The latest stable release is **v4.1.0**, and the install instructions
+below install that stable release. **v4.1.0-beta.1** was a pre-release for testing
+and is superseded by the stable release.
 
 <p align="center">
   <a href="https://yahyatoubali.github.io/televault/">📖 Official Docs</a>
@@ -43,7 +43,7 @@ its known limitations are stated plainly in its release notes.
 
 ## Why TeleVault?
 
-| Feature | TeleVault (stable v4.0.3) | Traditional Cloud Storage |
+| Feature | TeleVault (stable v4.1.0) | Traditional Cloud Storage |
 |---|---|---|
 | **Cost** | 100% Free (your Telegram account) | $5 - $30 / month |
 | **Storage Limit** | No quota set by TeleVault; Telegram's own limits apply | 15 GB - 2 TB |
@@ -60,13 +60,6 @@ TeleVault turns a **private Telegram channel** into an encrypted cloud storage d
 ## Quick Install (Pre-built Binaries)
 
 TeleVault provides pre-compiled native binaries for **Linux** (`x86_64`, `aarch64`) and **macOS Darwin** (`arm64` Apple Silicon, `x86_64` Intel) from [GitHub Releases](https://github.com/yahyatoubali/televault/releases/latest):
-
-### Homebrew (macOS & Linux)
-
-```bash
-brew tap yahyatoubali/televault https://github.com/yahyatoubali/televault
-brew install televault
-```
 
 ### Universal One-Liner (Linux & macOS)
 
@@ -100,9 +93,11 @@ cd "televault-v${VERSION}-${TARGET}"
 sudo cp televault /usr/local/bin/televault
 sudo ln -sf /usr/local/bin/televault /usr/local/bin/tvt
 
-# Verify (install runtime libs first if this fails:
-#   Ubuntu/Debian: sudo apt install -y libssl3 libzstd1 libfuse3-3
-#   Arch:          sudo pacman -S --needed libblake3 onetbb fuse3)
+# Verify — the pre-built binaries are self-contained: they need no runtime
+# packages beyond the system libraries (no OpenSSL, zstd or FUSE packages to
+# install). System floors: macOS 14.0 or later; Linux with glibc 2.28 or
+# newer. Verified running as shipped on clean Debian 12, Debian 11 and
+# Ubuntu 22.04 systems, and on macOS with no Homebrew libraries present.
 tvt --version
 ```
 
@@ -196,8 +191,6 @@ TeleVault includes a modern, high-performance desktop GUI application built with
 
 ```bash
 tvt gui
-# or directly:
-televault-gui
 ```
 
 - **Vault Explorer**: Interactive file browsing, real-time search, and category filters (Media, Documents, Archives, Code).
